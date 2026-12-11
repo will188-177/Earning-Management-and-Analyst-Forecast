@@ -1,0 +1,2143 @@
+---
+title: "Internal Control Weaknesses, Restatements, and Financial Reporting Quality"
+author: "Lin Wei-Ren William and Fan King Yeung Ivan"
+date: "2026-11-30"
+params:
+  echo_code: false
+output:
+  html_document: default
+  pdf_document:
+    latex_engine: xelatex
+    fig_crop: false
+    extra_dependencies:
+      - booktabs
+      - float
+      - placeins
+header-includes:
+  - |
+    \usepackage{fvextra}
+    \usepackage{tcolorbox}
+    \tcbuselibrary{skins,breakable}
+    \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,breakanywhere,commandchars=\\\{\}}
+    \makeatletter
+    \AtBeginDocument{%
+      \@ifundefined{Shaded}{\newenvironment{Shaded}{}{}}{}%
+      \renewenvironment{Shaded}{\begin{tcolorbox}[breakable,enhanced,frame hidden,sharp corners,boxrule=0pt,colback=gray!10,left=4pt,right=4pt,top=3pt,bottom=3pt,width=\linewidth]}{\end{tcolorbox}}%
+    }
+    \makeatother
+---
+
+```{r install-packages, include=FALSE}
+# Install any missing packages before anything is loaded, so a knit does not
+# try to update a locked DLL after knitr is already in use.
+pkgs <- c("DBI","RPostgres","dplyr","dbplyr","lubridate","scales",
+          "tidyr","stringr","ggplot2","ggtext","readr","tibble","knitr","fixest","quantreg","ggrepel")
+new <- setdiff(pkgs, rownames(installed.packages()))
+if (length(new)) install.packages(new)
+```
+
+```{r setup, include=FALSE}
+# Knit this file twice for submission. Do not commit WRDS credentials or the
+# data/ cache.
+#
+# Results only (no code):
+#   rmarkdown::render("ACCT3112_Final_Project.Rmd",
+#                     params = list(echo_code = FALSE),
+#                     output_file = "ACCT3112_results_only.pdf")
+#
+# Results with analysis code shown alongside the results:
+#   rmarkdown::render("ACCT3112_Final_Project.Rmd",
+#                     params = list(echo_code = TRUE),
+#                     output_file = "ACCT3112_with_code.pdf")
+#
+# Or in RStudio: Knit with Parameters, then set echo_code to FALSE or TRUE.
+# The wrds-connect chunk stays hidden (include=FALSE) so credentials are not
+# written into either PDF. The connection itself is opened only if a cached
+# file is missing or force_refresh is TRUE.
+knitr::opts_chunk$set(
+  echo = params$echo_code, message = FALSE, warning = FALSE,
+  fig.width = 6.8, fig.height = 5.2, out.width = "100%",
+  fig.align = "center", dpi = 200
+)
+
+library(DBI)
+library(RPostgres)
+library(dplyr)
+library(dbplyr)
+library(lubridate)
+library(scales)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(ggtext)
+library(readr)
+library(tibble)
+library(knitr)
+library(fixest)
+library(quantreg)
+library(ggrepel)
+
+```
+
+# Abstract
+
+The paper aims to investigate whether audit related outcomes provide insights into a firm's financial reporting quality and external environment. The main research questions addressed in this paper are whether companies experiencing material weaknesses in internal control over financial reporting or restatements of their financial statements exhibit more earnings management and whether equity analysts have difficulties forecasting earnings of those firms. The empirical research utilizes sample of S&P 500 firm years for fiscal years 2004 to 2023 and analyzed the data obtained through WRDS database from Audit Analytics (Ideagen), Compustat (S&P Global), CRSP Monthly Stock File and I/B/E/S (LSEG). Since different accounting systems of financial institutions and utilities creates the firms unsuitable for accrual and analyst forecast calculations, these two industries are omitted from the sample of S&P 500 firm years.
+
+To analyze the association between the financial quality and earning management, earnings management is measured by absolute value of modified Jones discretionary accruals, and regressed on internal control weakness and restatement indicators, while controlling for firm characteristics in addition to year and either industry or firm fixed effects. The regression results suggest that neither internal control weaknesses nor restatements are associated with statistically significant differences in discretionary accruals. Forecast difficulty is assessed using the absolute forecast error, calculated as the difference between actual earnings and the I/B/E/S consensus forecast scaled by stock price. Regressions on the audit risks and fixed effects illustrates no statistically significant differences in forecast accuracy and dispersion for both groups. Despite slight lower analyst coverage for affected firms based on the raw data, the gap disappears when the fixed effects and firm controls are added.
+
+Overall, material internal control weaknesses and financial restatements fail to identify companies with higher accrual management and would not mislead the analysts in earning prediction on forecasting difficulty in the S&P 500 sample. Since the findings are limited to S&P 500 from 2004 through 2023, they cannot be generalized to smaller business sized firms and different time periods.
+
+# Introduction
+
+Audit-related findings could signal issues in relation to a company's accounting practices. Specifically, the two audit-related findings included in this study are material weakness in internal control and financial statement restatements. Internal control weakness(ICW) refers to when the internal controls cannot guarantee that there is no material error within the accounting process. Meanwhile, restatements refer to when previous figures were revised and thus the originally published figure contains errors. These two types of audit findings can be used as proxies for potential issues related to accounting practices.
+
+There are two main research questions investigated in this study. These two questions relate to a data-set that includes all S&P 500 listed companies' annual report periods between 2004 and 2023. First, if there is any difference between the firm-year with ICW or restatement in relation to earnings management. Second, if there is any difficulty faced by the analysts in predicting the future earnings of firms having ICW or restatement. The following section will include details about data sources and samples.
+
+
+```{r wrds-connect, include=FALSE}
+# Connect to WRDS only when a cached file is missing or force_refresh is TRUE.
+# Fill in user and password locally, and leave them blank in the public copy
+# of this file. Do not commit credentials.
+# cached() calls ensure_wrds() only on a cache miss; later misses reuse wrds.
+ensure_wrds <- function() {
+  if (exists("wrds") && inherits(wrds, "DBIConnection") && dbIsValid(wrds)) {
+    return(wrds)
+  }
+  wrds <<- dbConnect(
+    Postgres(),
+    host = 'wrds-pgdata.wharton.upenn.edu',
+    port = 9737,
+    sslmode = 'require',
+    dbname = 'wrds',
+    user = "",
+    password = ""
+  )
+  wrds
+}
+```
+
+
+```{r packages-and-theme}
+
+# Load the set used throughout this file (installed in the first chunk)
+invisible(lapply(pkgs, library, character.only = TRUE))
+
+set.seed(2024)
+# Local output folders. data/ holds cached WRDS pulls and should not be
+# committed to the public repository.
+dir.create("data",    showWarnings = FALSE)
+dir.create("figures", showWarnings = FALSE)
+dir.create("tables",  showWarnings = FALSE)
+
+# Shared ggplot theme and colour palette (reused by later figures)
+theme_paper <- function(base_size = 13) {
+  theme_minimal(base_size = base_size) +
+    theme(plot.title = ggtext::element_textbox_simple(
+            face = "bold", lineheight = 1.15,
+            width = unit(6.4, "in"),
+            padding = margin(6, 0, 6, 0),
+            hjust = 0, halign = 0),
+          plot.subtitle = ggtext::element_textbox_simple(
+            lineheight = 1.15,
+            width = unit(1, "npc"),
+            padding = margin(0, 0, 6, 0),
+            hjust = 0, halign = 0),
+          panel.grid.minor = element_blank(),
+          plot.caption = ggtext::element_textbox_simple(
+            hjust = 0, halign = 0, colour = "grey30",
+            lineheight = 1.15, size = rel(0.85),
+            width = unit(6.4, "in"),
+            padding = margin(6, 0, 0, 0)),
+          axis.text = element_text(size = rel(1.05)),
+          legend.text = element_text(size = rel(1)),
+          plot.title.position = "plot",
+          plot.caption.position = "plot",
+          plot.margin = margin(6, 18, 10, 6))
+}
+# Titles, subtitles, and captions wrap to the figure width (ggtext).
+# Keep kable tables with their surrounding text and, when needed, shrink them
+# to the letter-page text width so later columns are not clipped.
+pdf_kable <- function(..., scale = FALSE) {
+  if (!knitr::is_latex_output()) {
+    return(knitr::kable(...))
+  }
+  tab <- knitr::kable(..., booktabs = TRUE, format = "latex", linesep = "")
+  s <- paste(c(tab), collapse = "\n")
+  s <- sub("\\begin{table}", "\\begin{table}[H]", s, fixed = TRUE)
+  if (scale) {
+    s <- sub("\\begin{tabular}", "\\resizebox{\\linewidth}{!}{\\begin{tabular}", s, fixed = TRUE)
+    s <- sub("\\end{tabular}", "\\end{tabular}}", s, fixed = TRUE)
+  }
+  knitr::asis_output(s)
+}
+pal <- c(ICW = "#D55E00", RESTATE = "#0072B2", clean = "grey60")
+
+save_fig <- function(p, name, w = 8, h = 5) {
+  ggsave(file.path("figures", paste0(name, ".pdf")), p, width = w, height = h)
+  ggsave(file.path("figures", paste0(name, ".png")), p, width = w, height = h, dpi = 300)
+}
+
+force_refresh <- FALSE   # TRUE = re-query WRDS even if cached .rds exists
+```
+
+
+```{r cache-helper}
+
+# Helper: load cached .rds, otherwise connect to WRDS, run the query, and cache it
+cached <- function(path, expr) {
+  if (file.exists(path) && !force_refresh) return(readRDS(path))
+  ensure_wrds()
+  out <- expr; saveRDS(out, path); out
+}
+```
+
+
+```{r pull-audit-analytics}
+# 2a. SOX 404 Internal Control Weaknesses (ic_op_type == 'N' or ineffective == 1 indicates material weakness)
+
+icw <- cached(
+  'data/audit_icw.rds',
+  wrds %>%
+    tbl(in_schema("audit", "feed11_sox_404_internal_controls")) %>%
+    filter(
+      fye_ic_op >= as.Date('2004-01-01'),
+      fye_ic_op <= as.Date('2023-12-31')
+    ) %>%
+    select(
+      company_fkey, fye_ic_op, ic_op_type, count_weak, ic_is_effective,
+      auditor_fkey, eventdate_aud_name
+    ) %>%
+    collect()
+)
+
+restatements <- cached(
+  "data/audit_restatements.rds",
+  wrds %>%
+    tbl(in_schema("audit", "feed39_financial_restatements")) %>%
+    filter(
+      res_begin_date >= as.Date("2004-01-01"),
+      res_begin_date <= as.Date("2023-12-31")
+    ) %>%
+    select(
+      any_of(c(
+        "company_fkey", "res_begin_date", "res_end_date", "file_date",
+        "res_accounting", "res_fraud", "res_adverse", "res_improves"
+      ))
+    ) %>%
+    collect()
+)
+
+# 2c. Audit Fees (Useful as a control variable or additional audit outcome)
+audit_fees <- cached(
+  'data/audit_fees.rds',
+  wrds %>%
+    tbl(in_schema('audit', 'feed03_audit_fees')) %>%
+    filter(
+      fiscal_year >= 2004,
+      fiscal_year <= 2023
+    ) %>%
+    select(
+      company_fkey, fiscal_year, fiscal_year_ended, audit_fees,
+      non_audit_fees, total_fees, auditor_fkey
+    ) %>%
+    collect()
+)
+```
+
+
+```{r pull-crsp}
+# 4a. CRSP Monthly Stock File (msf)
+msf <- cached(
+  'data/crsp_msf.rds',
+  wrds %>%
+   tbl(in_schema('crsp', 'msf')) %>%
+   filter(
+     date >= as.Date('2003-01-01'),
+     date <= as.Date('2023-12-31')
+   ) %>%
+   select(permno, permco, date, ret, retx, prc, shrout, vol, cfacpr, cfacshr) %>%
+   collect()
+)
+
+# 4b. CRSP-Compustat Merged Link Table
+ccm_link <- cached(
+  'data/ccm_link.rds',
+  wrds %>%
+   tbl(in_schema('crsp', 'ccmxpf_linktable')) %>%
+   filter(
+     linktype %in% c('LU', 'LC'),
+     linkprim %in% c('P', 'C')
+   ) %>%
+   select(gvkey, lpermno, linkdt, linkenddt) %>%
+   collect()
+)
+```
+
+
+```{r pull-ibes-summary}
+# 5a. I/B/E/S Summary Statistics (Annual EPS forecasts: fpi == '1' is 1-year ahead)
+ibes_summary <- cached(
+  'data/ibes_summary.rds',
+  wrds %>%
+   tbl(in_schema('ibes', 'statsum_epsus')) %>%
+   filter(
+     fpi == '1',
+     measure == 'EPS',
+     fpedats >= as.Date('2004-01-01'),
+     fpedats <= as.Date('2023-12-31')
+   ) %>%
+   select(
+     ticker, cusip, oftic, cname, statpers, fpedats,
+     numest, numup, numdown, medest, meanest, stdev, highest, lowest
+   ) %>%
+   collect()
+)
+```
+
+```{r pull-compustat-links, results='hide'}
+# Compustat annual fundamentals (2003 pulled so lagged assets exist for 2004)
+funda <- cached("data/comp_funda.rds",
+  wrds %>% tbl(in_schema("comp", "funda")) %>%
+    filter(indfmt == "INDL", datafmt == "STD", popsrc == "D", consol == "C",
+           fyear >= 2003, fyear <= 2023) %>%
+    select(any_of(c("gvkey","datadate","fyear","conm","tic","cusip","sich",
+                    "at","sale","ib","ibc","oancf","ni","act","lct","che","dlc",
+                    "dltt","ppegt","rect","invt","ap","xrd","csho","prcc_f",
+                    "ceq","txp","dp"))) %>%
+    collect())
+
+# comp.company: CIK (key to Audit Analytics), SIC, HQ state
+comp_co <- cached("data/comp_company.rds",
+  wrds %>% tbl(in_schema("comp", "company")) %>%
+    select(any_of(c("gvkey","conm","cik","sic","state","fic"))) %>%
+    collect())
+
+# S&P 500 constituent history (gvkeyx 000003); `from`/`thru` are the membership dates
+sp500_hist <- cached("data/sp500_idxcst.rds",
+  wrds %>% tbl(in_schema("comp", "idxcst_his")) %>%
+    filter(gvkeyx == "000003") %>%
+    select(any_of(c("gvkeyx","gvkey","iid","from","thru"))) %>%
+    collect())
+
+# I/B/E/S-CRSP link (WRDS table wrdsapps.ibcrsphist; lower score = better match)
+iclink <- cached("data/iclink.rds",
+  wrds %>% tbl(in_schema("wrdsapps", "ibcrsphist")) %>%
+    select(any_of(c("ticker","permno","sdate","edate","score"))) %>%
+    collect())
+
+# Sanity checks on column names (edit selects above if any are missing)
+sapply(list(funda = funda, comp_co = comp_co, sp500_hist = sp500_hist,
+            iclink = iclink), colnames)
+```
+
+
+```{r build-sample}
+# ---- Attrition log: records firm-years remaining after each step ----
+attr_log <- tibble(step = character(), n = integer())
+log_step <- function(df, label) {
+  attr_log <<- bind_rows(attr_log, tibble(step = label, n = nrow(df)))
+  message(sprintf("%-60s %7d firm-years", label, nrow(df)))
+  df
+}
+FAR  <- as.Date("2099-12-31")
+PAST <- as.Date("1900-01-01")
+
+# ---- Step 0: Compustat firm-years (dedupe first, then build lagged assets) ----
+# Why dedupe: a change in fiscal year-end month creates two datadates under one
+# fyear. We keep the latest (the full 12-month report, not the short transition period).
+fy <- funda %>%
+  mutate(datadate = as.Date(datadate), gvkey = as.character(gvkey)) %>%
+  group_by(gvkey, fyear) %>%
+  slice_max(datadate, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  arrange(gvkey, datadate) %>%
+  group_by(gvkey) %>%
+  # lag only if the prior record is the immediately preceding fiscal year
+  mutate(at_lag = if_else(fyear - lag(fyear) == 1, lag(at), NA_real_)) %>%
+  ungroup()
+
+stopifnot("gvkey-fyear has duplicates" = !anyDuplicated(fy[c("gvkey", "fyear")]))
+
+smp <- fy %>%
+  filter(fyear >= 2004) %>%
+  log_step("Compustat firm-years, FY2004-2023")
+
+# ---- Step 1: valid assets ----
+smp <- smp %>%
+  filter(!is.na(at), at > 0) %>%
+  log_step("Non-missing, positive total assets")
+
+# ---- Step 2: S&P 500 member on the fiscal year-end date (point in time) ----
+sp <- sp500_hist %>%
+  mutate(gvkey = as.character(gvkey),
+         from  = coalesce(as.Date(from), PAST),
+         thru  = coalesce(as.Date(thru), FAR))        # NA thru = still a member
+
+smp <- smp %>%
+  semi_join(sp, by = join_by(gvkey, between(datadate, from, thru))) %>%
+  mutate(SP500 = 1L) %>%
+  log_step("S&P 500 member at fiscal year-end")
+
+# ---- Step 3: CIK from comp.company (key into Audit Analytics) ----
+co <- comp_co %>%
+  mutate(gvkey = as.character(gvkey),
+         cik   = suppressWarnings(as.integer(as.numeric(cik)))) %>%
+  distinct(gvkey, .keep_all = TRUE)
+
+smp <- smp %>%
+  left_join(co %>% select(gvkey, cik, sic, state), by = "gvkey") %>%
+  filter(!is.na(cik)) %>%
+  log_step("Valid CIK (links Compustat to Audit Analytics)")
+
+stopifnot(!anyDuplicated(smp[c("gvkey", "fyear")]))
+
+# ---- Step 4: Audit Analytics coverage (audit-fee record within +/-45 days of FYE) ----
+aa <- audit_fees %>%
+  transmute(cik = suppressWarnings(as.integer(as.numeric(company_fkey))),
+            fye = as.Date(fiscal_year_ended)) %>%
+  filter(!is.na(cik), !is.na(fye)) %>%
+  distinct() %>%
+  mutate(lo = fye - 45, hi = fye + 45)
+
+smp <- smp %>%
+  semi_join(aa, by = join_by(cik, between(datadate, lo, hi))) %>%
+  log_step("Audit Analytics record matched on CIK and FYE")
+
+# ---- Step 5: CRSP-Compustat link valid on datadate ----
+lk <- ccm_link %>%
+  mutate(gvkey     = as.character(gvkey),
+         linkdt    = coalesce(as.Date(linkdt), PAST),
+         linkenddt = coalesce(as.Date(linkenddt), FAR))
+
+smp <- smp %>%
+  left_join(lk, by = join_by(gvkey, between(datadate, linkdt, linkenddt))) %>%
+  rename(permno = lpermno) %>%
+  filter(!is.na(permno)) %>%
+  distinct(gvkey, fyear, .keep_all = TRUE) %>%        # one permno per firm-year
+  select(-linkdt, -linkenddt) %>%
+  log_step("Valid CCM link (LU/LC, P/C) on datadate")
+
+# ---- Step 6: CRSP monthly returns in the 12 months ending at datadate ----
+# msf is the LEFT table here, so its date can sit inside the window built on smp.
+msf_s <- msf %>%
+  filter(permno %in% smp$permno, !is.na(ret)) %>%
+  transmute(permno, mdate = as.Date(date)) %>%
+  distinct()
+
+win <- smp %>%
+  transmute(gvkey, fyear, permno, lo = datadate - 365, hi = datadate)
+
+crsp_ok <- msf_s %>%
+  inner_join(win, by = join_by(permno, between(mdate, lo, hi))) %>%
+  count(gvkey, fyear, name = "n_months") %>%
+  filter(n_months >= 9)                               # require >= 9 months of returns
+
+smp <- smp %>%
+  semi_join(crsp_ok, by = c("gvkey", "fyear")) %>%
+  log_step("CRSP returns available (>= 9 of 12 months)")
+
+# ---- Step 7: I/B/E/S link (iclink) and an annual forecast for that fiscal year ----
+ic <- iclink %>%
+  mutate(sdate = coalesce(as.Date(sdate), PAST),
+         edate = coalesce(as.Date(edate), FAR))
+
+smp <- smp %>%
+  left_join(ic, by = join_by(permno, between(datadate, sdate, edate))) %>%
+  group_by(gvkey, fyear) %>%
+  slice_min(score, n = 1, with_ties = FALSE) %>%      # best-scoring link per firm-year
+  ungroup() %>%
+  filter(!is.na(ticker)) %>%
+  select(-sdate, -edate)
+
+ibes_fy <- ibes_summary %>%
+  filter(numest > 0) %>%
+  transmute(ticker, fpe = as.Date(fpedats)) %>%
+  distinct() %>%
+  mutate(lo = fpe - 15, hi = fpe + 15)
+
+smp <- smp %>%
+  semi_join(ibes_fy, by = join_by(ticker, between(datadate, lo, hi))) %>%
+  log_step("I/B/E/S ticker linked, annual consensus exists")
+
+# ---- Step 8: required inputs for accruals ----
+smp <- smp %>%
+  filter(!is.na(at_lag), at_lag > 0, !is.na(ibc), !is.na(oancf)) %>%
+  log_step("Lagged assets, ibc and oancf non-missing")
+
+# Keep financials/utilities in the base sample (for descriptives); flag them
+smp <- smp %>%
+  mutate(sic_use        = coalesce(as.integer(sich), suppressWarnings(as.integer(sic))),
+         financial      = between(sic_use, 6000, 6999),
+         utility        = between(sic_use, 4900, 4999),
+         accrual_sample = !financial & !utility)
+
+accr <- smp %>%
+  filter(accrual_sample) %>%
+  log_step("Accrual sample: drop financials (6000-6999) and utilities (4900-4999)")
+
+stopifnot(!anyDuplicated(smp[c("gvkey", "fyear")]))
+
+# Keep the name sample for later phases (base R's sample() is not needed here)
+sample <- smp
+saveRDS(sample,   "data/sample_sp500_firmyears.rds")
+saveRDS(attr_log, "data/attrition_log.rds")
+```
+
+# Data sources and samples
+
+The study constructs the panel from four standard WRDS databases covering fiscal years 2004 through 2023. Compustat records are retrieved back to fiscal year 2003 and earlier so that lagged asset balances and rolling estimation windows are properly defined. Standardized annual financial statements, firm identifiers such as CIK and SIC codes, and historical S&P 500 index membership under index code 000003 are extracted from comp.funda, comp.company, and comp.idxcst_his. Matching index constituents at each fiscal year end produces a contemporaneous sample to prevent selection bias from subsequent index changes.
+
+Audit and reporting variables are collected from Audit Analytics using feed11_sox_404_internal_controls, feed39_financial_restatements, and feed03_audit_fees. The tables provide SOX 404 internal control opinions that account of the material weaknesses, restated period dates, annual audit fees, and severity indicators covering fraud, adverse restatements, and income improvements. Internal control weaknesses are linked within 45 days of each fiscal year end. Restatements are mapped by overlapping restated fiscal periods so that the actual misstated reporting years are captured. Stock return and price data are extracted from CRSP through msf and ccmxpf_linktable. Observations have valid primary links between CRSP and Compustat under LU or LC link types and P or C flags, prices adjusted for stock splits, and at least nine months of return history in the preceding year.
+
+Analyst forecast variables are gathered from I/B/E/S through statsum_epsus, act_epsus, and wrdsapps.ibcrsphist for annual earnings per share forecasts under forecast period indicator 1. These sources supply consensus estimates, forecast dispersion, analyst counts, and actual earnings. Observations with prior share prices below $1, split mismatches between estimates and actual figures, and cent rounding issues following stock splits are excluded. Consistent with prior accrual research, financial institutions in SIC 6000 through 6999 and utilities in SIC 4900 through 4999 are retained in the full descriptive S&P 500 panel of 6,196 company years. The firms are excluded from the accrual sample of 4,306 company years and the forecast sample of 4,167 company years because the regulatory rules and balance sheet structures led to incomparability to the standard working capital accruals.
+
+
+
+```{r fig-sample-waterfall, fig.width=6.8, fig.height=6.2}
+# Short, readable names for each step (matched on the step text in attr_log)
+short <- function(s) case_when(
+  str_detect(s, "S&P 500 member")  ~ "S&P 500 firm-years\n(point-in-time base)",
+  str_detect(s, "Valid CIK")       ~ "No CIK link to Audit Analytics",
+  str_detect(s, "Audit Analytics") ~ "No Audit Analytics record at FYE",
+  str_detect(s, "CCM")             ~ "No valid CRSP-Compustat link",
+  str_detect(s, "CRSP returns")    ~ "Fewer than 9 months of CRSP returns",
+  str_detect(s, "I/B/E/S")         ~ "No I/B/E/S annual consensus",
+  str_detect(s, "Lagged")          ~ "Missing lagged assets, ibc or oancf",
+  str_detect(s, "Accrual sample")  ~ "Financials and utilities",
+  TRUE ~ s)
+
+wf <- attr_log %>% mutate(id = row_number())
+base_id <- which(str_detect(wf$step, "S&P 500 member"))
+w <- wf %>% filter(id >= base_id)          # waterfall starts at the S&P 500 base
+base_n  <- w$n[1]
+final_n <- last(w$n)
+
+d <- w %>%
+  transmute(id = row_number(), step, n_after = as.numeric(n),
+            prev = lag(as.numeric(n)),
+            type = if_else(id == 1, "start", "loss"),
+            lost = if_else(id == 1, 0, prev - n_after),
+            ymin = if_else(id == 1, 0, n_after),
+            ymax = if_else(id == 1, n_after, prev),
+            lab  = short(step)) %>%
+  bind_rows(tibble(id = nrow(w) + 1, step = "Final", n_after = final_n,
+                   type = "final", lost = 0, ymin = 0, ymax = final_n,
+                   lab = "Final accrual sample\n(ex-financials, ex-utilities)")) %>%
+  mutate(
+    lab  = if_else(type == "loss", paste0("Dropped: ", lab), lab),
+    pct  = if_else(lost / base_n < 0.001, "<0.1%", percent(lost / base_n, accuracy = 0.1)),
+    text = case_when(
+      type == "start" ~ paste0(comma(n_after), "  (100%)"),
+      type == "final" ~ paste0(comma(n_after), "  (", percent(n_after / base_n, accuracy = 0.1), " of base)"),
+      lost == 0       ~ "0",
+      TRUE            ~ paste0("\u2212", comma(lost), "  (", pct, ")")))
+
+cols <- c(start = "grey35", loss = unname(pal["ICW"]), final = unname(pal["RESTATE"]))
+
+p_wf <- ggplot(d) +
+  # dashed connectors from the bottom of one bar to the top of the next
+  geom_segment(data = filter(d, id < max(id)),
+               aes(x = id + .42, xend = id + 1 - .42, y = n_after, yend = n_after),
+               colour = "grey60", linetype = "dashed", linewidth = .3) +
+  geom_rect(aes(xmin = id - .42, xmax = id + .42, ymin = ymin, ymax = ymax, fill = type)) +
+  geom_text(aes(x = id, y = ymax, label = text, colour = type),
+            hjust = -0.08, size = 3.8, fontface = "bold") +
+  scale_x_reverse(breaks = d$id, labels = d$lab) +
+  scale_y_continuous(labels = comma, expand = expansion(mult = c(0, .48))) +
+  scale_fill_manual(values = cols, guide = "none") +
+  scale_colour_manual(values = cols, guide = "none") +
+  coord_flip(clip = "off") +
+  labs(
+    title = "Sample attrition: S&P 500 firm-years, FY2004-2023",
+    x = NULL, y = "Firm-years remaining"
+  ) +
+  theme_paper() +
+  theme(axis.text.y = element_text(size = 12), panel.grid.minor = element_blank())
+
+p_wf
+save_fig(p_wf, "A1_sample_attrition_waterfall", w = 6.8, h = 6.2)
+
+write_csv(d %>% transmute(step = gsub("\n", " ", lab), remaining = n_after,
+                          lost, pct_of_base = round(n_after / base_n, 4)),
+          "tables/A1_attrition_table.csv")
+```
+
+As shown in the waterfall chart above, most of the dropped firm-years is dropped because of the firms are from the financial industry or the utilities industry. These firms are dropped because the measures used to estimate earnings management are based on the estimation of the discretionary accruals, which implied an assumption that the earnings are "managed" by the misrepresentation of sales revenue, trade receivables, or/and the depreciation expense regarding property, plant, and equipment(PPE). Since firms from the financial industry have a unique working capital structure (Klein, 2002), and firms from both the financial industry and the utility industry are highly regulated (Wu et al., 2010), the difference between accruals of these firms and the accruals of firms in other industries are significant. Therefore, these firms are dropped in this study.
+
+
+```{r flag-icw-restatement, results='hide'}
+smp          <- readRDS("data/sample_sp500_firmyears.rds")
+icw          <- readRDS("data/audit_icw.rds")
+restatements <- readRDS("data/audit_restatements.rds")
+
+# Flags in Audit Analytics can be 0/1, Y/N or TRUE/FALSE depending on the pull
+flag_yes <- function(x) tolower(trimws(as.character(x))) %in% c("1","y","yes","true","t")
+flag_no  <- function(x) tolower(trimws(as.character(x))) %in% c("0","n","no","false","f")
+
+# ---- Diagnostics: confirm how the flags are coded before trusting them ----
+icw %>% count(ic_is_effective, ic_op_type) %>% print(n = 30)
+for (v in c("res_fraud", "res_adverse", "res_improves"))
+  if (!v %in% names(restatements)) restatements[[v]] <- NA   # missing column = no flag
+restatements %>% select(res_fraud, res_adverse, res_improves) %>% lapply(table, useNA = "ifany")
+
+n0 <- nrow(smp)
+
+# ---- ICW: adverse ICFR opinion or any reported material weakness ----
+# S&P 500 firms are all accelerated filers, so "no 404 record" is treated as no ICW.
+icw_f <- icw %>%
+  transmute(cik    = suppressWarnings(as.integer(as.numeric(company_fkey))),
+            fye    = as.Date(fye_ic_op),
+            n_weak = coalesce(suppressWarnings(as.numeric(count_weak)), 0),
+            icw_row = flag_no(ic_is_effective) | n_weak > 0) %>%
+  filter(!is.na(cik), !is.na(fye), icw_row) %>%
+  mutate(lo = fye - 45, hi = fye + 45)          # same +/-45-day FYE window as the sample build
+
+icw_fy <- smp %>%
+  select(gvkey, fyear, cik, datadate) %>%
+  inner_join(icw_f, join_by(cik, between(datadate, lo, hi)),
+             relationship = "many-to-many") %>%
+  group_by(gvkey, fyear) %>%
+  summarise(ICW = 1L, ICW_NWEAK = max(n_weak), ICW_FYE = min(fye), .groups = "drop")
+
+# ---- RESTATE: restated period overlaps the fiscal year ----
+# Why period overlap, not filing date: the restatement is about WHICH year was misstated,
+# even though it is announced later (that lag is what makes RESTATE_ANN useful for events).
+rs <- restatements %>%
+  transmute(cik = suppressWarnings(as.integer(as.numeric(company_fkey))),
+            rb  = as.Date(res_begin_date),
+            re  = coalesce(as.Date(res_end_date), as.Date(res_begin_date)),
+            ann = as.Date(file_date),
+            severe = flag_yes(res_fraud) | flag_yes(res_adverse)) %>%   # fraud OR reduces income
+  filter(!is.na(cik), !is.na(rb)) %>%
+  mutate(re = pmax(re, rb))
+
+restate_fy <- smp %>%
+  transmute(gvkey, fyear, cik, datadate,
+            fy_start = (datadate %m-% months(12)) + 1) %>%
+  inner_join(rs, join_by(cik, datadate >= rb, fy_start <= re),
+             relationship = "many-to-many") %>%
+  group_by(gvkey, fyear) %>%
+  summarise(RESTATE        = 1L,
+            RESTATE_SEVERE = as.integer(any(severe)),
+            RESTATE_ANN    = suppressWarnings(min(ann, na.rm = TRUE)),  # first announcement
+            .groups = "drop") %>%
+  mutate(RESTATE_ANN = if_else(is.infinite(as.numeric(RESTATE_ANN)), as.Date(NA), RESTATE_ANN))
+
+# ---- Merge back and check nothing was duplicated ----
+smp <- smp %>%
+  left_join(icw_fy,     by = c("gvkey", "fyear")) %>%
+  left_join(restate_fy, by = c("gvkey", "fyear")) %>%
+  mutate(across(c(ICW, RESTATE, RESTATE_SEVERE), ~ coalesce(.x, 0L)),
+         ICW_NWEAK = coalesce(ICW_NWEAK, 0)) %>%
+  group_by(gvkey) %>%
+  mutate(ICW_FIRST     = if (any(ICW == 1))     min(fyear[ICW == 1])     else NA_real_,
+         RESTATE_FIRST = if (any(RESTATE == 1)) min(fyear[RESTATE == 1]) else NA_real_) %>%
+  ungroup() %>%
+  mutate(group = factor(case_when(ICW == 1 & RESTATE == 1 ~ "Both",
+                                  ICW == 1                ~ "ICW only",
+                                  RESTATE == 1            ~ "Restatement only",
+                                  TRUE                    ~ "Clean"),
+                        levels = c("Clean", "ICW only", "Restatement only", "Both")))
+
+message("Rows before/after merge: ", n0, " / ", nrow(smp))
+stopifnot(nrow(smp) == n0, !anyDuplicated(smp[c("gvkey", "fyear")]))
+
+saveRDS(smp, "data/sample_with_flags.rds")
+```
+```{r tables-counts-by-year}
+# Year-by-year counts. Compute BOTH (ICW and restatement overlap) before
+# summing ICW and RESTATE, so the overlap is not lost.
+count_tbl <- function(d) {
+  d %>% group_by(fyear) %>%
+    summarise(N = n(), BOTH = sum(ICW == 1 & RESTATE == 1),
+              ICW = sum(ICW), RESTATE = sum(RESTATE),
+              RESTATE_SEVERE = sum(RESTATE_SEVERE),
+              .groups = "drop") %>%
+    select(
+      fyear, N, ICW, RESTATE, RESTATE_SEVERE, BOTH
+    ) %>%
+    bind_rows(summarise(., fyear = NA, across(-fyear, sum))) %>%     # total row
+    mutate(ICW_rate = percent(ICW / N, .1), RESTATE_rate = percent(RESTATE / N, .1))
+}
+
+by_year_all <- count_tbl(smp)
+by_year_acc <- count_tbl(filter(smp, accrual_sample))
+# Display-only: label the total row and use readable column names in the PDF.
+fmt_counts <- function(d) {
+  d %>% mutate(fyear = if_else(is.na(fyear), "Total", as.character(fyear)))
+}
+count_cols <- c("Fiscal year", "N", "ICW", "Restatement", "Severe restatement", "Both", "ICW rate", "Restatement rate")
+pdf_kable(fmt_counts(by_year_all), col.names = count_cols,
+             label = "counts-full-panel",
+             caption = "Counts by fiscal year: all S&P 500 firm-years (last row = 2004-2023 total; Both = ICW and restatement overlap)")
+pdf_kable(fmt_counts(by_year_acc), col.names = count_cols,
+             label = "counts-accrual-sample",
+             caption = "Counts by fiscal year: accrual sample (last row = 2004-2023 total; Both = ICW and restatement overlap)")
+write_csv(by_year_all, "tables/A2_counts_by_year_all.csv")
+write_csv(by_year_acc, "tables/A2_counts_by_year_accrual.csv")
+
+# ---- Statistical power check ----
+power_check <- function(d, label) {
+  n_icw <- sum(d$ICW); n_rs <- sum(d$RESTATE); n_sev <- sum(d$RESTATE_SEVERE)
+  message(sprintf("[%s] N=%s | ICW=%d (%s) | RESTATE=%d (%s) | SEVERE=%d | firms ever ICW=%d, ever RESTATE=%d",
+                  label, comma(nrow(d)), n_icw, percent(n_icw / nrow(d), .1),
+                  n_rs, percent(n_rs / nrow(d), .1), n_sev,
+                  n_distinct(d$gvkey[d$ICW == 1]), n_distinct(d$gvkey[d$RESTATE == 1])))
+  if (n_icw < 50) message("  WARNING: fewer than 50 ICW firm-years. Low power; rely on pooled, not subsample, tests.")
+  if (n_rs  < 50) message("  WARNING: fewer than 50 RESTATE firm-years. Low power.")
+}
+power_check(smp, "All S&P 500")
+power_check(filter(smp, accrual_sample), "Accrual sample")
+invisible(table(smp$group[smp$accrual_sample]))
+```
+
+The last row of both tables refers to the totals between 2004 and 2023. Table 1 refers to the complete S&P 500 panel while Table 2 refers to the accruals sample after excluding financial and utility firms. Here are two identified major characteristics which are important for understanding the rest of the findings. First, material weakness in internal controls is relatively uncommon, accounting for 79 out of 6,196 firm-year observations (1.3%) within the entire panel and 59 out of 4,306 firm-year observations (1.4%) within the accruals sample. On the contrary, financial restatements happen to occur rather frequently (accounting for roughly 10%), most of them (almost 79%) are categorized into 'severe'. The frequency of restatement increases until reaching its peak in 2012-2013, accounting for roughly 20%, and subsequently declines to about 5%-6%. Within the accruals sample, there are 26 cases where one firm-year has both material weaknesses and financial restatement. Thus, the analyses can include both two categories as well as four categories combined according to their intersection status. Due to the rarity of ICWs' observations, these analyses would have lower statistical power.
+
+
+```{r fig-icw-industry-heatmap, fig.width=7.4, fig.height=7}
+ff12 <- function(sic) {
+  s <- suppressWarnings(as.integer(sic))
+  r <- function(lo, hi) !is.na(s) & s >= lo & s <= hi
+  case_when(
+    r(100,999)|r(2000,2399)|r(2700,2749)|r(2770,2799)|r(3100,3199)|r(3940,3989) ~ "Consumer nondurables",
+    r(2500,2519)|r(2590,2599)|r(3630,3659)|r(3710,3711)|s %in% c(3714,3716)|
+      r(3750,3751)|s == 3792|r(3900,3939)|r(3990,3999)                          ~ "Consumer durables",
+    r(1200,1399)|r(2900,2999)                                                   ~ "Energy",
+    r(2800,2829)|r(2840,2899)                                                   ~ "Chemicals",
+    r(3570,3579)|r(3660,3692)|r(3694,3699)|r(3810,3829)|r(7370,7379)            ~ "Business equipment",
+    r(4800,4899)                                                                ~ "Telecom",
+    r(4900,4949)                                                                ~ "Utilities",
+    r(5000,5999)|r(7200,7299)|r(7600,7699)                                      ~ "Wholesale/retail/services",
+    r(2830,2839)|s == 3693|r(3840,3859)|r(8000,8099)                            ~ "Healthcare",
+    r(6000,6999)                                                                ~ "Finance",
+    r(2520,2589)|r(2600,2699)|r(2750,2769)|r(3000,3099)|r(3200,3569)|r(3580,3629)|
+      r(3700,3709)|s %in% c(3712,3713,3715)|r(3717,3749)|r(3752,3791)|
+      r(3793,3799)|r(3830,3839)|r(3860,3899)                                    ~ "Manufacturing",
+    !is.na(s)                                                                   ~ "Other",
+    TRUE                                                                        ~ NA_character_
+  )
+}
+
+sic_col <- dplyr::coalesce(
+  if ("sic_use" %in% names(smp)) as.character(smp$sic_use) else NULL,
+  if ("sich" %in% names(smp)) as.character(smp$sich) else NULL,
+  if ("sic" %in% names(smp)) as.character(smp$sic) else NULL
+)
+
+smp <- smp %>%
+  mutate(ff12 = ff12(sic_col))
+
+overall <- mean(smp$ICW, na.rm = TRUE)
+
+cells <- smp %>%
+  dplyr::filter(!is.na(ff12)) %>%
+  group_by(ff12, fyear) %>%
+  summarise(
+    N = n(),
+    k = sum(ICW, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  tidyr::complete(ff12, fyear, fill = list(N = 0L, k = 0L)) %>%
+  mutate(
+    rate = if_else(N > 0, k / N, NA_real_),
+    use_white_text = !is.na(rate) & rate >= 0.20
+  )
+
+ind_summary <- cells %>%
+  group_by(ff12) %>%
+  summarise(
+    total_k = sum(k, na.rm = TRUE),
+    total_N = sum(N, na.rm = TRUE),
+    pooled_rate = if_else(total_N > 0, total_k / total_N, 0),
+    .groups = "drop"
+  ) %>%
+  arrange(pooled_rate) %>%
+  mutate(ff12_label = sprintf("%s (%d)", ff12, total_k))
+
+cells <- cells %>%
+  left_join(select(ind_summary, ff12, ff12_label), by = "ff12") %>%
+  mutate(ff12_label = factor(ff12_label, levels = ind_summary$ff12_label))
+
+p_hm <- ggplot(cells, aes(x = factor(fyear), y = ff12_label, fill = rate)) +
+  geom_tile(colour = "white", linewidth = 0.6) +
+  geom_text(
+    data = dplyr::filter(cells, N > 0),
+    aes(label = k, colour = use_white_text),
+    size = 3.1,
+    fontface = "bold"
+  ) +
+  scale_colour_manual(
+    values = c(`FALSE` = "grey15", `TRUE` = "white"),
+    guide = "none"
+  ) +
+  scale_fill_gradient2(
+    low = unname(pal["RESTATE"]),
+    mid = "white",
+    high = unname(pal["ICW"]),
+    midpoint = overall,
+    limits = c(0, max(cells$rate, na.rm = TRUE)),
+    labels = percent_format(accuracy = 1),
+    na.value = "grey92",
+    name = "ICW rate"
+  ) +
+  labs(
+    title = "ICW incidence by Fama-French industry and fiscal year",
+    x = "Fiscal year",
+    y = NULL
+  ) +
+  theme_paper() +
+  theme(
+    panel.grid = element_blank(),
+    legend.position = "right",
+    plot.title.position = "plot",
+    plot.caption.position = "plot",
+    plot.margin = margin(t = 10, r = 16, b = 10, l = 10),
+    axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1, size = 10),
+    axis.text.y = element_text(size = 11)
+  )
+
+print(p_hm)
+save_fig(p_hm, "A3_icw_industry_year_heatmap", w = 7.4, h = 7)
+```
+
+This chart shows where and when S&P 500 companies had internal control problems between 2004 and 2023.   Specifically, it tells you three simple things: Most of the time, there are zero or very few problems: Across all industries and years, internal control weaknesses happen only about 1.3% of the time on average.   Problems pop up in certain industries and years rather than everywhere at once: Some sectors (like Business equipment, Finance, or Other) show small clusters of cases in specific years, while others (like Energy) have almost none.   A bright orange square does not always mean a massive outbreak: Sometimes a square looks dark orange simply because there were only 1 or 2 companies in that industry that year, so even 1 problem looks like a high percentage.
+
+
+\newpage
+
+# Methodology
+
+The analysis is conducted in R. The code pulled the source data from WRDS, tidied and joined the samples with the tidyverse, estimated the main regressions with fixest and standard errors clustered by firm and year, and drew the figures with ggplot2.
+
+To answer the questions mentioned in the abstract, It is necessary to measure each firm's engagement in earnings management each year. There are several existing methods used in different academic publications. This study will take a look at different methods and see which of them fits the data the best.
+
+To measure earnings management, the absolute discretionary accruals by modified-Jones model is used. Total accruals is defined as income before extraordinary items minus operating cash flow from the cash-flow statement, scaled by lagged assets (Hribar and Collins, 2002). Similar to the method used by Jones (1991), in this study, Total accruals are regressed on the inverse of lagged assets, the change in sales, and gross property, plant and equipment, all scaled by lagged assets. This study also include an intercept and estimate this model cross-sectionally by two-digit SIC industry and year on the full non-financial, non-utility Compustat universe, requiring at least 15 observations in each industry-year. When computing discretionary accruals, the change in sales is adjusted for the change in receivables, as in the modified-Jones model of Dechow, Sloan and Sweeney (1995). As a robustness measure, performance-matched modified-Jones discretionary accruals is also used, subtracting the discretionary accrual of the same-industry, same-year firm with the closest lagged return on assets (Kothari, Leone and Wasley, 2005). All measures are winsorized at the 1st and 99th percentiles by fiscal year.
+
+This report also included Dechow and Dichev (2002) accrual quality, the standard deviation of residuals from a regression of working-capital accruals on lagged, current, and next-year operating cash flows, all scaled by average assets. That regression is estimated by industry and year and take the residual standard deviation over a rolling five-year window, requiring at least three years (higher values indicate lower accrual quality). The change-in-sales and PPE terms discussed by McNichols (2002) is not added. The Beneish (1999) eight-variable M-score is included as a third comparison measure; total accruals in that score are measured from the cash-flow statement rather than from Beneish’s original balance-sheet formula, and AQI and DEPI use net rather than gross PPE.
+
+\FloatBarrier
+
+# Results: earnings management
+
+This section examines whether firm-years with a material internal control weakness, or with a restatement, engage in more earnings management.
+
+```{r pull-compustat-accruals}
+set.seed(2024)
+MIN_OBS <- 15                                   # minimum firm-years per industry-year regression
+
+winsor <- function(x, p = .01) {                # 1%/99% cut-offs
+  if (all(is.na(x))) return(x)
+  q <- quantile(x, c(p, 1 - p), na.rm = TRUE, names = FALSE)
+  pmin(pmax(x, q[1]), q[2])
+}
+
+# Compustat from FY2000 (so lags and the 5-year Dechow-Dichev window exist for FY2004)
+funda_b <- cached("data/comp_funda_phaseB.rds",
+  wrds %>% tbl(in_schema("comp", "funda")) %>%
+    filter(indfmt == "INDL", datafmt == "STD", popsrc == "D", consol == "C",
+           fyear >= 2000, fyear <= 2023) %>%
+    select(any_of(c("gvkey","datadate","fyear","sich","at","sale","ib","ibc","oancf","act",
+                    "lct","che","dlc","dltt","ppegt","ppent","rect","txp","dp","cogs","xsga"))) %>%
+    collect())
+
+sic_map <- readRDS("data/comp_company.rds") %>%
+  transmute(gvkey = as.character(gvkey), sic_co = suppressWarnings(as.integer(sic))) %>%
+  distinct(gvkey, .keep_all = TRUE)
+
+base <- funda_b %>%
+  mutate(gvkey = as.character(gvkey), datadate = as.Date(datadate)) %>%
+  group_by(gvkey, fyear) %>% slice_max(datadate, n = 1, with_ties = FALSE) %>% ungroup() %>%
+  left_join(sic_map, by = "gvkey") %>%
+  mutate(sic2 = coalesce(as.integer(sich), sic_co) %/% 100L,
+         fin_util = coalesce(between(coalesce(as.integer(sich), sic_co), 6000, 6999) |
+                             between(coalesce(as.integer(sich), sic_co), 4900, 4999), FALSE))
+
+lv <- c("at","sale","rect","ib","act","che","lct","dlc","txp","cogs","xsga","ppent","dp","dltt","oancf")
+fy_b <- base %>%
+  left_join(base %>% select(gvkey, fyear, all_of(lv)) %>% mutate(fyear = fyear + 1) %>%
+              rename_with(~ paste0(.x, "_l"), all_of(lv)), by = c("gvkey","fyear")) %>%   # prior year
+  left_join(base %>% select(gvkey, fyear, oancf_f = oancf) %>% mutate(fyear = fyear - 1),
+            by = c("gvkey","fyear")) %>%                                                  # next year CFO
+  mutate(ta = (ibc - oancf) / at_l,               # total accruals (cash flow statement), lagged assets
+         inv_a = 1 / at_l, dsale = (sale - sale_l) / at_l, drec = (rect - rect_l) / at_l,
+         ppe = ppegt / at_l, roa_l = ib_l / at_l,
+         avg_at = (at + at_l) / 2,
+         wc = ((act - act_l) - (che - che_l)) -
+              ((lct - lct_l) - (coalesce(dlc, 0) - coalesce(dlc_l, 0)) - (coalesce(txp, 0) - coalesce(txp_l, 0))),
+         wc_s = wc / avg_at, cfo_s = oancf / avg_at, cfo_ls = oancf_l / avg_at, cfo_fs = oancf_f / avg_at)
+stopifnot(!anyDuplicated(fy_b[c("gvkey","fyear")]))
+message("Compustat panel rows: ", comma(nrow(fy_b)))
+```
+
+
+```{r estimate-modified-jones}
+# ---------- 1. Modified-Jones DA, by 2-digit SIC x year on the full non-financial universe ----------
+# (S&P 500 alone has too few firms per industry-year, so the model is estimated on all firms)
+est <- fy_b %>%
+  filter(!fin_util, !is.na(sic2), between(fyear, 2004, 2023), at > 0, at_l > 0,
+         is.finite(ta), is.finite(inv_a), is.finite(dsale), is.finite(drec), is.finite(ppe)) %>%
+  group_by(fyear) %>% mutate(across(c(ta, inv_a, dsale, drec, ppe, roa_l), winsor)) %>% ungroup()
+
+# The cbind(1, ...) column is an intercept we add; Jones (1991) itself uses
+# only 1/lagged assets as the constant-like term. The receivables adjustment
+# is applied in the residual below (dsale - drec), not in this regression.
+mj <- est %>% group_by(sic2, fyear) %>% filter(n() >= MIN_OBS) %>%
+  group_modify(~ {
+    b <- unname(lm.fit(cbind(1, .x$inv_a, .x$dsale, .x$ppe), .x$ta)$coefficients)
+    tibble(n_mj = nrow(.x), b0 = b[1], b1 = b[2], b2 = b[3], b3 = b[4])
+  }) %>% ungroup()
+
+est <- est %>% left_join(mj, by = c("sic2","fyear")) %>%
+  mutate(da_mj = ta - (b0 + b1 * inv_a + b2 * (dsale - drec) + b3 * ppe))   # dREC enters only in the event year
+message("MJ regressions: ", nrow(mj), " | median N: ", median(mj$n_mj), " | est rows with DA: ", sum(!is.na(est$da_mj)))
+```
+
+
+```{r estimate-dechow-dichev}
+# ---------- 2. Dechow-Dichev: SD of 5-year working-capital residuals (higher = worse quality) ----------
+dd_res <- fy_b %>%
+  filter(!fin_util, !is.na(sic2), between(fyear, 2001, 2022), at > 0, at_l > 0,
+         is.finite(wc_s), is.finite(cfo_s), is.finite(cfo_ls), is.finite(cfo_fs)) %>%
+  group_by(fyear) %>% mutate(across(c(wc_s, cfo_s, cfo_ls, cfo_fs), winsor)) %>% ungroup() %>%
+  group_by(sic2, fyear) %>% filter(n() >= MIN_OBS) %>%
+  group_modify(~ tibble(gvkey = .x$gvkey,
+                        resid = lm.fit(cbind(1, .x$cfo_ls, .x$cfo_s, .x$cfo_fs), .x$wc_s)$residuals)) %>%
+  ungroup() %>% select(gvkey, rfy = fyear, resid)
+
+sm0 <- readRDS("data/sample_with_flags.rds")
+
+win_dd <- sm0 %>%
+  transmute(gvkey, fyear, lo = fyear - 4L, hi = fyear)
+
+aq <- dd_res %>%
+  inner_join(
+    win_dd,
+    join_by(gvkey, between(x$rfy, y$lo, y$hi)),
+    relationship = "many-to-many"
+  ) %>%
+  group_by(gvkey, fyear) %>%
+  summarise(n_aq = n(), aq_dd = sd(resid), .groups = "drop") %>%
+  filter(n_aq >= 3L)
+
+
+message("Dechow-Dichev AQ firm-years: ", nrow(aq))
+```
+
+
+```{r estimate-beneish}
+# ---------- 3. Beneish (1999) 8-variable M-score ----------
+bv <- c("dsri","gmi","aqi","sgi","depi","sgai","lvgi","tata")
+ben <- fy_b %>%
+  filter(!fin_util, between(fyear, 2004, 2023), at > 0, at_l > 0, sale > 0, sale_l > 0) %>%
+  mutate(dsri = (rect / sale) / (rect_l / sale_l),
+         gmi  = ((sale_l - cogs_l) / sale_l) / ((sale - cogs) / sale),
+         aqi  = (1 - (act + ppent) / at) / (1 - (act_l + ppent_l) / at_l),
+         sgi  = sale / sale_l,
+         depi = (dp_l / (dp_l + ppent_l)) / (dp / (dp + ppent)),
+         sgai = (xsga / sale) / (xsga_l / sale_l),
+         lvgi = ((lct + dltt) / at) / ((lct_l + dltt_l) / at_l),
+         tata = (ibc - oancf) / at) %>%
+  mutate(across(all_of(bv), ~ if_else(is.finite(.x), .x, NA_real_))) %>%
+  group_by(fyear) %>% mutate(across(all_of(bv), winsor)) %>% ungroup() %>%
+  # Unweighted-probit coefficients from Beneish (1999). TATA uses cash-flow
+  # total accruals (IBC - OANCF) / current total assets, and AQI / DEPI use net PPE
+  # (ppent) rather than gross PPE.
+  mutate(mscore = -4.84 + .920 * dsri + .528 * gmi + .404 * aqi + .892 * sgi +
+                  .115 * depi - .172 * sgai + 4.679 * tata - .327 * lvgi) %>%
+  select(gvkey, fyear, mscore)
+message("Beneish M-score firm-years: ", sum(!is.na(ben$mscore)))
+stopifnot(exists("ben"), nrow(ben) > 0, nrow(aq) > 0, nrow(est) > 0)
+```
+
+
+```{r merge-kothari-group-means}
+# ---------- 4. Merge onto the S&P 500 sample, then Kothari performance matching ----------
+smp_b <- sm0 %>%
+  left_join(est %>% select(gvkey, fyear, sic2, ta, da_mj, roa_l), by = c("gvkey","fyear")) %>%
+  left_join(aq %>% select(gvkey, fyear, aq_dd), by = c("gvkey","fyear")) %>%
+  left_join(ben, by = c("gvkey","fyear"))
+stopifnot(nrow(smp_b) == nrow(sm0), !anyDuplicated(smp_b[c("gvkey","fyear")]))
+
+# Kothari: subtract DA of the same-industry, same-year firm with the closest lagged ROA (never itself)
+pool <- est %>% filter(!is.na(da_mj), !is.na(roa_l)) %>%
+  transmute(key = paste(sic2, fyear), gvkey, roa_l, da_mj)
+pool <- split(pool, pool$key)
+match_da <- function(g, s, y, r) {
+  p <- pool[[paste(s, y)]]
+  if (is.null(p) || is.na(r)) return(NA_real_)
+  p <- p[p$gvkey != g, ]
+  if (nrow(p) < 5) NA_real_ else p$da_mj[which.min(abs(p$roa_l - r))]
+}
+smp_b$da_pm <- smp_b$da_mj - mapply(match_da, smp_b$gvkey, smp_b$sic2, smp_b$fyear, smp_b$roa_l)
+
+# Winsorize 1%/99% by year within the accrual sample, then take absolute values
+meas <- c("ta","da_mj","da_pm","aq_dd","mscore")
+smp_b <- smp_b %>% group_by(fyear) %>%
+  mutate(across(all_of(meas), ~ winsor(if_else(accrual_sample, .x, NA_real_)))) %>% ungroup() %>%
+  mutate(abs_da_mj = abs(da_mj), abs_da_pm = abs(da_pm), abs_ta = abs(ta))
+saveRDS(smp_b, "data/sample_with_em.rds")
+
+acc_b <- smp_b %>% filter(accrual_sample)
+acc_b %>% group_by(group) %>%
+  summarise(N = n(), across(c(ta, abs_da_mj, abs_da_pm, aq_dd, mscore), ~ mean(.x, na.rm = TRUE))) %>%
+  rename(
+    Group = group,
+    `Total accruals` = ta,
+    `|Modified-Jones DA|` = abs_da_mj,
+    `|Kothari DA|` = abs_da_pm,
+    `Dechow-Dichev AQ` = aq_dd,
+    `Beneish M-score` = mscore
+  ) %>%
+  pdf_kable(digits = 3,
+        scale = TRUE,
+        caption = "Mean earnings-management measures by group. ICW-only firm-years have smaller mean |modified-Jones DA| (0.095) than Clean (0.133); restatement-only firm-years have 0.157.")
+```
+
+
+```{r fig-em-correlation, fig.width=6.8, fig.height=6.4}
+dir.create("tables", showWarnings = FALSE)
+
+vars <- c(
+  ta = "Total accruals",
+  da_mj = "Modified-Jones DA",
+  abs_da_mj = "|Modified-Jones DA|",
+  da_pm = "Kothari DA",
+  abs_da_pm = "|Kothari DA|",
+  aq_dd = "Dechow-Dichev AQ",
+  mscore = "Beneish M-score"
+)
+
+dat <- acc_b %>% select(all_of(names(vars)))
+cm  <- cor(dat, use = "pairwise.complete.obs", method = "spearman")
+hc  <- hclust(as.dist(1 - abs(cm)), method = "average")
+ord <- hc$labels[hc$order]
+k   <- length(ord)
+
+cl <- as.data.frame(as.table(cm)) %>%
+  rename(v1 = Var1, v2 = Var2, r = Freq) %>%
+  mutate(
+    x = match(v1, ord),
+    y = k + 1 - match(v2, ord),
+    high_corr = dplyr::coalesce(abs(r) > 0.55, FALSE)
+  )
+
+p_B1 <- ggplot(cl, aes(x, y)) +
+  geom_tile(aes(fill = r), colour = "white", linewidth = 0.8) +
+  geom_text(
+    aes(label = sprintf("%.2f", r), colour = high_corr),
+    size = 2.5,
+    fontface = "bold"
+  ) +
+  scale_colour_manual(
+    values = c(`TRUE` = "white", `FALSE` = "grey15"),
+    guide = "none"
+  ) +
+  scale_fill_gradient2(
+    low = unname(pal["RESTATE"]),
+    mid = "white",
+    high = unname(pal["ICW"]),
+    midpoint = 0,
+    limits = c(-1, 1),
+    name = "Spearman\ncorrelation"
+  ) +
+  scale_x_continuous(
+    breaks = seq_len(k),
+    labels = unname(c(
+      ta = "Total acc.",
+      da_mj = "MJ DA",
+      abs_da_mj = "|MJ DA|",
+      da_pm = "Kothari DA",
+      abs_da_pm = "|Kothari DA|",
+      aq_dd = "DD AQ",
+      mscore = "M-score"
+    )[ord]),
+    expand = c(0, 0),
+    position = "bottom"
+  ) +
+  scale_y_continuous(
+    breaks = seq_len(k),
+    labels = unname(vars[rev(ord)]),
+    expand = c(0, 0)
+  ) +
+  coord_fixed(ratio = 1, clip = "off") +
+  labs(
+    title = "How the earnings-management measures relate",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_paper() +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 9),
+    axis.text.y = element_text(size = 10),
+    legend.position = "right",
+    plot.margin = margin(14, 14, 16, 6)
+  )
+
+print(p_B1)
+save_fig(p_B1, "B1_em_measures_correlation_clustered", w = 6.8, h = 6.4)
+write_csv(rownames_to_column(as.data.frame(cm), "measure"), "tables/B1_em_correlations.csv")
+```
+
+The group-means table asks whether ICW and restating firm-years look different on these measures. The heatmap then shows that the accrual-based measures move together, with the measures ordered by hierarchical clustering. The tightest link is between the Beneish M-score and total accruals (Spearman 0.61), so the M-score largely tracks the size of accruals rather than the discretionary component. Signed modified-Jones and Kothari discretionary accruals are only moderately related (0.31). Absolute modified-Jones accruals track the signed modified-Jones series closely (0.74), but absolute Kothari accruals and Dechow-Dichev accrual quality are only weakly related to the other measures, so they add information the Jones-style estimates do not already capture.
+
+```{r table-da-group-tests}
+dd <- acc_b %>%
+  filter(!is.na(abs_da_mj), !is.na(da_mj)) %>%
+  mutate(roa   = winsor(ib / at_lag),
+         ICW_f = factor(ICW, 0:1, c("No ICW", "ICW")),
+         RS_f  = factor(RESTATE, 0:1, c("No restatement", "Restatement")),
+         period = cut(fyear, c(2003, 2007, 2015, 2023),
+                      labels = c("2004-07\nearly SOX", "2008-15\npost-crisis", "2016-23\nrecent")))
+xmax <- quantile(dd$abs_da_mj, .99)
+cICW <- unname(pal["ICW"]); cRS <- unname(pal["RESTATE"])
+
+# Headline numbers: do ICW / restating firms have larger |DA|?
+bind_rows(
+  dd %>% group_by(flag = ICW_f) %>% summarise(N = n(), mean = mean(abs_da_mj), median = median(abs_da_mj)) %>% mutate(test = "ICW"),
+  dd %>% group_by(flag = RS_f)  %>% summarise(N = n(), mean = mean(abs_da_mj), median = median(abs_da_mj)) %>% mutate(test = "RESTATE")) %>%
+  mutate(wilcoxon_p = c(rep(wilcox.test(abs_da_mj ~ ICW, dd)$p.value, 2),
+                        rep(wilcox.test(abs_da_mj ~ RESTATE, dd)$p.value, 2))) %>%
+  pdf_kable(digits = 4, caption = "|Modified-Jones DA| by ICW and restatement status. ICW firm-years have a slightly smaller mean (0.1144 vs 0.1350, Wilcoxon p=0.2339); restating firm-years have a larger mean (0.1555 vs 0.1323, p=0.0445).")
+```
+
+
+```{r fig-raincloud, fig.width=6.8, fig.height=6.4}
+lv <- levels(dd$group); ymax <- xmax
+gc <- c(Clean = "grey60", `ICW only` = cICW, `Restatement only` = cRS, Both = "#CC79A7")
+gn <- dd %>% count(group)
+
+vio <- bind_rows(lapply(seq_along(lv), function(i) {            # half-violin, right of centre
+  d <- density(dd$abs_da_mj[dd$group == lv[i]], from = 0, to = ymax, n = 200)
+  tibble(g = lv[i], i = i, x = c(i + .07, i + .07 + d$y / max(d$y) * .38, i + .07), y = c(0, d$x, ymax)) }))
+pts <- dd %>% group_by(group) %>% slice_sample(n = 300) %>% ungroup() %>%      # jittered dots, left of centre
+  mutate(i = as.integer(group), xj = i - .08 - runif(n(), 0, .3))
+bx  <- dd %>% mutate(i = as.integer(group))
+br  <- tibble(g2 = lv[2:4]) %>% rowwise() %>%
+  mutate(p = wilcox.test(dd$abs_da_mj[dd$group == "Clean"], dd$abs_da_mj[dd$group == g2])$p.value) %>% ungroup() %>%
+  mutate(x2 = match(g2, lv), y = ymax * c(1.06, 1.20, 1.34),
+         star = case_when(p < .001 ~ "p < 0.001", p < .01 ~ "p < 0.01", p < .05 ~ "p < 0.05", TRUE ~ sprintf("n.s. (p = %.2f)", p)))
+write_csv(tibble(g1 = "Clean", g2 = br$g2, p = br$p), "tables/B3_wilcoxon_vs_clean.csv")
+
+p_B3 <- ggplot() +
+  geom_polygon(data = vio, aes(x, y, group = i, fill = g), alpha = .6) +
+  geom_point(data = pts, aes(xj, abs_da_mj, colour = group), alpha = .4, size = 1) +
+  geom_boxplot(data = bx, aes(i, abs_da_mj, group = i), width = .1, outlier.shape = NA, fill = "white", colour = "grey20") +
+  stat_summary(data = bx, aes(i, abs_da_mj), fun = mean, geom = "point", shape = 23, size = 3, fill = "black", colour = "white") +
+  geom_segment(data = br, aes(x = 1, xend = x2, y = y, yend = y), colour = "grey25") +
+  geom_segment(data = br, aes(x = 1, xend = 1, y = y, yend = y - ymax * .03), colour = "grey25") +
+  geom_segment(data = br, aes(x = x2, xend = x2, y = y, yend = y - ymax * .03), colour = "grey25") +
+  geom_text(data = br, aes(x = (1 + x2) / 2, y = y, label = star), vjust = -.4, size = 3.8) +
+  scale_fill_manual(values = gc, guide = "none") + scale_colour_manual(values = gc, guide = "none") +
+  scale_x_continuous(breaks = 1:4, labels = paste0(gn$group, "\nN = ", comma(gn$n))) +
+  coord_cartesian(ylim = c(0, ymax * 1.45)) +
+  labs(
+    title = "Absolute accruals are not reliably larger for ICW or restating firm-years",
+    x = NULL,
+    y = "|Discretionary accruals|\n(scaled by lagged assets)"
+  ) +
+  theme_paper() + theme(panel.grid.major.x = element_blank())
+p_B3; save_fig(p_B3, "B3_raincloud_four_groups", w = 6.8, h = 6.4)
+```
+This raincloud chart compares the distribution of absolute Modified-Jones discretionary accruals (|Discretionary accruals|) across four mutually exclusive firm-year groups Clean (N = 3,664), ICW only (N = 33), Restatement only (N = 388), and Both (N = 26). For Restatement only, the firms experience a restatement without a reported internal control material weakness, such as an isolated judgment error or technical accounting change. For ICW only, the firm report an ICW without a formal restatement such as control mistakes caught without forcing a prior period restatement. Firm with both an ICW and a restatement (N = 26) represent cases where control weaknesses coincided with misstated financial reports. In the sample, there is minimal bunching slightly above zero (1.9% for No ICW vs. 1.7% for ICW), with most firms clustering in positive ROA range through large positive accruals. The chart illustrates that among large S&P 500 firms restatements align more visibly with higher discretionary accruals than ICWs only categories.
+
+
+```{r fig-ecdf, fig.width=6.8, fig.height=5.2}
+ks <- function(g) { k <- suppressWarnings(ks.test(dd$abs_da_mj[g == 1], dd$abs_da_mj[g == 0]))
+  sprintf("KS D = %.3f, p %s", k$statistic, ifelse(k$p.value < .001, "< 0.001", sprintf("= %.3f", k$p.value))) }
+ec <- bind_rows(dd %>% transmute(panel = "ICW vs. no ICW", s = as.character(ICW_f), abs_da_mj),
+                dd %>% transmute(panel = "Restatement vs. none", s = as.character(RS_f), abs_da_mj))
+kt <- tibble(panel = c("ICW vs. no ICW", "Restatement vs. none"), lab = c(ks(dd$ICW), ks(dd$RESTATE)))
+
+p_B4 <- ggplot(ec, aes(abs_da_mj, colour = s)) +
+  stat_ecdf(linewidth = 1.1) +
+  geom_hline(yintercept = .5, linetype = "dotted", colour = "grey50") +
+  geom_text(data = kt, aes(x = xmax, y = .1, label = lab), inherit.aes = FALSE, hjust = 1, fontface = "bold", size = 4.1) +
+  facet_wrap(~ panel) +
+  scale_colour_manual(values = c(`No ICW` = "grey55", ICW = cICW, `No restatement` = "grey55", Restatement = cRS), name = NULL) +
+  scale_y_continuous(labels = percent) + coord_cartesian(xlim = c(0, xmax)) +
+  labs(
+    title = "Restating firm-years shift slightly right; ICW does not",
+    x = "|Discretionary accruals|",
+    y = "Cumulative share\nof firm-years"
+  ) +
+  theme_paper() + theme(legend.position = "top", strip.text = element_text(face = "bold"))
+p_B4; save_fig(p_B4, "B4_ecdf_abs_da", w = 6.8, h = 5.2)
+```
+
+The cumulative distribution chart compares the cumulative share of S&P 500 firm-years (N = 4,111, FY2004–2023) across absolute Modified-Jones discretionary accruals (|Discretionary accruals|), where a curve shifted lower and to the right indicates larger accruals. In the sample, restatement firms show a statistically significant downward shift above the median (KS D = 0.073, p = 0.039), pointing to larger discretionary accruals, whereas ICW firms closely track non-ICW firms (KS D = 0.104, p = 0.560) with statistically insignificant distributional shift. Throughout the chart, comparing full distributions and Kolmogorov-Smirnov shifts demonstrates whether internal control weaknesses or restatements push the entire accrual distribution higher.
+
+
+
+The next step is to regress absolute modified-Jones discretionary accruals on indicators for a material internal control weakness and a restatement. The four specifications use (1) year fixed effects, (2) year and two-digit industry fixed effects, (3) year and industry fixed effects plus firm-level controls, and (4) year and firm fixed effects plus the same controls. The full control set is firm size (log assets), leverage, return on assets, market-to-book, a loss indicator, sales growth, and the log of audit fees. Standard errors are clustered by firm and year.
+
+```{r add-regression-controls}
+set.seed(2024)
+dvlab <- c(abs_da_mj = "|DA| Modified-Jones", abs_da_pm = "|DA| Kothari", abs_ta = "|Total accruals|")
+
+# Extra controls: lagged sales (growth) and audit fees (matched on CIK and fiscal year-end)
+sale_l <- readRDS("data/comp_funda_phaseB.rds") %>% mutate(gvkey = as.character(gvkey)) %>%
+  group_by(gvkey, fyear) %>% 
+  slice_max(as.Date(datadate), n = 1, with_ties = FALSE) %>% 
+  ungroup() %>%
+  transmute(gvkey, fyear = fyear + 1, sale_l = sale)
+aa <- readRDS("data/audit_fees.rds") %>%
+  transmute(cik = as.integer(as.numeric(company_fkey)), fye = as.Date(fiscal_year_ended), fee = as.numeric(audit_fees)) %>%
+  filter(!is.na(cik), !is.na(fye), fee > 0) %>% mutate(lo = fye - 45, hi = fye + 45)
+
+rg <- readRDS("data/sample_with_em.rds") %>% filter(accrual_sample) %>% left_join(sale_l, by = c("gvkey", "fyear"))
+fees <- rg %>% 
+  select(gvkey, fyear, cik, datadate) %>%
+  inner_join(aa, join_by(cik, between(datadate, lo, hi)), relationship = "many-to-many") %>%
+  group_by(gvkey, fyear) %>% 
+  summarise(lnfee = log(max(fee)), .groups = "drop")
+
+ctrl_basic <- c("size", "lev", "roa")
+ctrl_full  <- c(ctrl_basic, "mtb", "loss", "growth", "lnfee")
+rg <- rg %>% 
+  left_join(fees, by = c("gvkey", "fyear")) %>%
+  mutate(size = log(at), lev = (coalesce(dlc, 0) + coalesce(dltt, 0)) / at, roa = ib / at_lag,
+         mtb = if_else(ceq > 0, csho * prcc_f / ceq, NA_real_), loss = as.integer(ib < 0),
+         growth = if_else(sale_l > 0, (sale - sale_l) / sale_l, NA_real_)) %>%
+  group_by(fyear) %>% 
+  mutate(across(c(lev, roa, mtb, growth), winsor)) %>% 
+  ungroup() %>%
+  filter(if_all(all_of(c(ctrl_full, names(dvlab))), is.finite))   # same sample for every control set
+message("Regression sample: N = ", comma(nrow(rg)), " | ICW = ", sum(rg$ICW), " | RESTATE = ", sum(rg$RESTATE))
+```
+
+```{r table-da-regressions, message=FALSE}
+# Four specifications, SEs clustered by firm and year
+f  <- function(rhs) as.formula(paste("abs_da_mj ~ ICW + RESTATE", rhs))
+cl <- ~ gvkey + fyear
+ctl <- paste("+", paste(ctrl_full, collapse = "+"))
+
+m1 <- feols(f("| fyear"),                  rg, cluster = cl)
+m2 <- feols(f("| fyear + sic2"),            rg, cluster = cl)
+m3 <- feols(f(paste(ctl, "| fyear + sic2")), rg, cluster = cl)
+m4 <- feols(f(paste(ctl, "| fyear + gvkey")), rg, cluster = cl)
+
+pdf_kable(
+  etable(
+    list("Year FE" = m1, "+ Ind FE" = m2,
+         "+ Ctrl" = m3, "Firm+Yr" = m4),
+    keep = c("ICW", "RESTATE"),
+    fitstat = ~ n + r2,
+    digits = 4,
+    digits.stats = 3,
+    se.below = TRUE,
+    depvar = FALSE,
+    dict = c(
+      fyear = "Year",
+      sic2 = "Industry",
+      gvkey = "Firm"
+    )
+  ),
+  scale = TRUE,
+  caption = "|Modified-Jones DA| on ICW and restatement status"
+)
+```
+
+In terms of the definition of the dependent variable, the modified-Jones absolute discretionary accruals has been used, and abbreviated as modified-Jones absolute DA in this data. Table 5 displays how including additional control variables affects the results obtained by the OLS regression. First, the regression model only contains the fixed effects by year in Column 1. Second, Column 2 adds the fixed effect of industries to the previous one. Third, Column 3 introduces several firm-specific controls including size, leverage ratio, ROA, market-to-book ratio, dummy for losses, sales growth rate, and natural log of audit fees. Finally, Column 4 includes the fixed effect by year but excludes the fixed effect of industry while introducing the fixed effect of the firm instead. The standard error values, presented in parentheses, are calculated using clusters at the firm-year level. When the estimated coefficients are positive, the larger absolute accruals will appear. For ICWs, their estimated coefficients are tiny and negative in all columns, whereas restatements show similar results in terms of magnitudes but positive signs. All the coefficients are close to zero and even smaller than their standard errors. The sample size becomes smaller from columns 2-3 (with two singleton firm-year observations excluded) and column 4 (15 singleton firms excluded). The increase of R-squared in columns 2-4 implies that most variations in absolute accruals are across industries and firms rather than within them.
+
+
+```{r fig-da-coefficients, fig.width=6.8, fig.height=5.6}
+# Coefficient plot of the same four models
+mods <- list(`(1) Year FE` = m1, `(2) + Industry FE` = m2, `(3) + Controls` = m3, `(4) Firm and year FE` = m4)
+cf <- bind_rows(lapply(names(mods), function(nm) {
+  ct <- coeftable(mods[[nm]])
+  ct <- ct[rownames(ct) %in% c("ICW", "RESTATE"), , drop = FALSE]     # skip any dropped term
+  tibble(spec = nm, term = rownames(ct), est = ct[, 1], se = ct[, 2])
+})) %>%
+  mutate(lo = est - 1.96 * se, hi = est + 1.96 * se,
+         spec = factor(spec, levels = rev(names(mods))))
+
+p_C1 <- ggplot(cf, aes(est, spec, colour = term)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey40") +
+  geom_pointrange(aes(xmin = lo, xmax = hi), position = position_dodge(.55), size = .6, linewidth = .9) +
+  scale_colour_manual(values = c(ICW = unname(pal["ICW"]), RESTATE = unname(pal["RESTATE"])), name = NULL) +
+  labs(
+    title = "ICW and restatement gaps in absolute accruals are not distinguishable from zero",
+    x = "Coefficient (accruals scaled by lagged assets)",
+    y = NULL
+  ) +
+  theme_paper() + theme(legend.position = "top")
+
+p_C1; save_fig(p_C1, "C1_coefficients", w = 6.8, h = 5.6)
+```
+
+
+Each row is one of the four regressions in the previous table. The dots are the ICW and restatement coefficients on absolute modified-Jones accruals, and the bars are 95% confidence intervals, with standard errors clustered by firm and year. Points to the right of the dashed line mean larger absolute accruals. The ICW estimates sit slightly to the left of zero and the restatement estimates sit slightly to the right, but every interval crosses the dashed line, so neither gap is distinguishable from zero. Adding industry effects and controls tightens the intervals, especially for restatements, but it does not change that conclusion; the firm-fixed-effects model looks much the same as the industry-and-controls specification.
+
+
+Those four regressions are one path through the design. The next step is to re-estimate the gaps across 54 specifications that vary the accrual measure, the controls, the fixed effects, and whether 2008–09 is in the sample.
+
+
+```{r estimate-specification-curves, results='hide'}
+# Specification curve: 3 accrual outcomes x 3 control sets x 3 fixed-effect
+# structures x 2 sample windows (all years, and excluding 2008-09) = 54 models
+ctrl_rhs <- c(None = "", Basic = paste("+", paste(ctrl_basic, collapse = "+")), Full = paste("+", paste(ctrl_full, collapse = "+")))
+fe_rhs   <- c(Year = "fyear", `Year + industry` = "fyear + sic2", `Year + firm` = "fyear + gvkey")
+grid <- expand.grid(dv = names(dvlab), ctrl = names(ctrl_rhs), fe = names(fe_rhs),
+                    samp = c("All years", "Excl. 2008-09"), stringsAsFactors = FALSE)
+
+res <- bind_rows(lapply(seq_len(nrow(grid)), function(i) {
+  g <- grid[i, ]; d <- if (g$samp == "All years") rg else filter(rg, !fyear %in% 2008:2009)
+  m <- tryCatch(feols(as.formula(sprintf("%s ~ ICW + RESTATE %s | %s", g$dv, ctrl_rhs[g$ctrl], fe_rhs[g$fe])),
+                      d, cluster = ~ gvkey + fyear), error = function(e) NULL)
+  if (is.null(m)) return(NULL)
+  ct <- coeftable(m)[c("ICW", "RESTATE"), ]
+  cbind(g, term = c("ICW", "RESTATE"), est = ct[, 1], se = ct[, 2], row.names = NULL)
+})) %>% mutate(lo = est - 1.96 * se, hi = est + 1.96 * se, sig = lo > 0 | hi < 0)
+write.csv(res, "tables/C2_specification_curve.csv", row.names = FALSE)
+
+rows <- tibble(dim = c(rep("dv", 3), rep("ctrl", 3), rep("fe", 3), rep("samp", 2)),
+               lvl = c(names(dvlab), names(ctrl_rhs), names(fe_rhs), "All years", "Excl. 2008-09"),
+               lab = c("|DA| MJ", "|DA| Kothari", "|Total accruals|", "Ctrl: none", "Ctrl: basic", "Ctrl: full", "FE: year", "FE: year + ind.", "FE: year + firm", "All years", "Excl. 2008-09")) %>%
+  mutate(k = row_number() + .6 * cumsum(dim != lag(dim, default = first(dim))))
+
+spec_plot <- function(trm, colr) {
+  d <- res %>% filter(term == trm) %>% arrange(est) %>% mutate(id = row_number())
+  lo <- min(d$lo); hi <- max(d$hi); st <- (hi - lo) / 8
+  rw <- rows %>% mutate(y = lo - st * (k + 1))
+  tb <- pretty(c(lo, hi), 5); tb <- tb[tb >= lo & tb <= hi]
+  sel <- d %>% select(id, sig, dv, ctrl, fe, samp) %>% tidyr::pivot_longer(c(dv, ctrl, fe, samp), names_to = "dim", values_to = "lvl") %>%
+    inner_join(rw, by = c("dim", "lvl"))
+  labs_spec <- if (trm == "ICW") list(
+      title = "ICW estimates on absolute accruals (54 specifications)"
+    ) else list(
+      title = "Restatement estimates across 54 specifications"
+    )
+  ggplot() +
+    geom_hline(yintercept = 0, linetype = "dashed", colour = "grey40") +
+    geom_linerange(data = d, aes(id, ymin = lo, ymax = hi, colour = sig), linewidth = .6, alpha = .7) +
+    geom_point(data = d, aes(id, est, colour = sig), size = 1.9) +
+    geom_tile(data = tidyr::crossing(id = d$id, rw), aes(id, y),
+              fill = "grey90", colour = "white", width = 0.92, height = st * 0.78) +
+    geom_tile(data = sel, aes(id, y, fill = sig),
+              colour = "white", width = 0.92, height = st * 0.78) +
+    geom_hline(yintercept = lo - st * .6, colour = "grey80") +
+    scale_colour_manual(values = c(`TRUE` = colr, `FALSE` = "grey55"), labels = c("Not significant", "Significant (5%)"), name = NULL) +
+    scale_fill_manual(values = c(`TRUE` = colr, `FALSE` = "grey35"), guide = "none") +
+    scale_y_continuous(breaks = c(tb, rw$y), labels = c(format(tb), rw$lab)) +
+    labs(title = labs_spec$title,
+         x = "Specification (sorted by estimate)", y = NULL) +
+    theme_paper() + theme(panel.grid = element_blank(), axis.text.x = element_blank(), axis.text.y = element_text(size = 11), legend.position = "top")
+}
+```
+
+```{r fig-specification-curve-icw, fig.width=6.8, fig.height=8.8}
+# ICW specification curve (uses res and spec_plot from the previous chunk)
+p_C2a <- spec_plot("ICW", unname(pal["ICW"]));         p_C2a; save_fig(p_C2a, "C2a_speccurve_ICW", w = 6.8, h = 8.8)
+```
+
+```{r fig-specification-curve-restate, fig.width=6.8, fig.height=8.8}
+# Restatement specification curve (uses res and spec_plot from the previous chunk)
+p_C2b <- spec_plot("RESTATE", unname(pal["RESTATE"])); p_C2b; save_fig(p_C2b, "C2b_speccurve_RESTATE", w = 6.8, h = 8.8)
+```
+
+The five significant ICW estimates are small positive influences on |total accruals| rather than modified-Jones and Kothari |DA| measures. All of the discretionary accrual ranges contain zero. Regarding restatement cases, 48 out of 54 cases show positive impacts, but only one case reaches significance level 5%. That significant case also belongs to |total accruals|. Modified-Jones impacts are small and positive, consistent with Table 5 results. Since the variance-covariance matrix of the four Kothari |DA| ranges is not positive definite, they are excluded from further analysis. A potential mean effect may conceal a possible tail difference, thus the coefficient values is then tested at quantiles between 0.05 and 0.95.
+
+```{r fig-quantile-process, warning=FALSE, fig.width=6.8, fig.height=5.8}
+set.seed(2024)
+
+# Quantile process: effect of ICW and RESTATE on |DA| at tau = .05 ... .95 (year dummies + full controls)
+taus <- seq(.05, .95, by = .05)
+fml  <- as.formula(paste("abs_da_mj ~ ICW + RESTATE +", paste(ctrl_full, collapse = "+"), "+ factor(fyear)"))
+qr <- bind_rows(lapply(taus, function(t) {
+  s <- summary(rq(fml, tau = t, data = rg), se = "boot", R = 200)$coefficients
+  s <- s[c("ICW", "RESTATE"), , drop = FALSE]
+  tibble(tau = t, term = rownames(s), est = s[, 1], se = s[, 2])
+})) %>% mutate(lo = est - 1.96 * se, hi = est + 1.96 * se)
+
+ols <- coeftable(feols(as.formula(paste("abs_da_mj ~ ICW + RESTATE +", paste(ctrl_full, collapse = "+"), "| fyear")),
+                       rg, cluster = ~ gvkey))[c("ICW", "RESTATE"), 1]
+ols <- tibble(term = names(ols), est = unname(ols))
+
+p_C3 <- ggplot(qr, aes(tau, est, colour = term, fill = term)) +
+  geom_hline(yintercept = 0, colour = "grey60") +
+  geom_ribbon(aes(ymin = lo, ymax = hi), alpha = .2, colour = NA) +
+  geom_line(linewidth = 1.1) + geom_point(size = 1.8) +
+  geom_hline(data = ols, aes(yintercept = est, colour = term), linetype = "dashed") +
+  facet_wrap(~ term) +
+  scale_colour_manual(values = c(ICW = unname(pal["ICW"]), RESTATE = unname(pal["RESTATE"])), guide = "none") +
+  scale_fill_manual(values = c(ICW = unname(pal["ICW"]), RESTATE = unname(pal["RESTATE"])), guide = "none") +
+  scale_x_continuous(breaks = c(0.05, 0.25, 0.50, 0.75, 0.95), expand = expansion(mult = 0.06)) +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.15))) +
+  labs(
+    title = "Quantile estimates do not show a clear accrual gap in the tail",
+    x = "Quantile of absolute accruals",
+    y = "Coefficient"
+  ) +
+  theme_paper() + theme(strip.text = element_text(face = "bold"),
+                        panel.spacing.x = unit(18, "pt"))
+p_C3; save_fig(p_C3, "C3_quantile_process", w = 6.8, h = 5.8)
+```
+
+In the graph above, the dotted curve represents the OLS regression estimate, and the shaded area around the regression line represents the 95% bootstrap interval. Any clear evidence of a tail gap effect is not found, as the sample size is N=3,929. For the ICW estimate, the estimates remain close to or below zero. For the restatements, the estimates increase only towards the top quantiles.The next step is to reweight and match on the same controls and compare |DA| again.
+
+```{r estimate-matching, results='hide'}
+
+set.seed(2024)
+B <- 300                                        # bootstrap replications (about 1-2 minutes)
+lab <- c(size = "Size (log assets)", lev = "Leverage", roa = "ROA", mtb = "Market-to-book",
+         loss = "Loss", growth = "Sales growth", lnfee = "Log audit fees")
+
+fit <- function(d, tr) {
+  X <- scale(as.matrix(d[ctrl_full])); t <- d[[tr]]; y <- d$abs_da_mj; n <- nrow(d)
+  # Entropy balancing (ATT): reweight controls so their covariate means equal the treated means
+  Xc <- X[t == 0, , drop = FALSE]; tg <- colMeans(X[t == 1, , drop = FALSE])
+  obj <- function(l) log(sum(exp(Xc %*% l))) - sum(l * tg)
+  grd <- function(l) { w <- exp(Xc %*% l); w <- as.vector(w / sum(w)); colSums(Xc * w) - tg }
+  l <- optim(rep(0, ncol(X)), obj, grd, method = "BFGS")$par
+  w_eb <- numeric(n); w <- exp(Xc %*% l); w_eb[t == 0] <- as.vector(w / sum(w)); w_eb[t == 1] <- 1 / sum(t == 1)
+  # Nearest-neighbour matching: 1:1 with replacement on the logit propensity score, caliper 0.2 SD
+  ps <- suppressWarnings(glm(t ~ X, family = binomial)$linear.predictors)
+  ct <- which(t == 0); tt <- which(t == 1); cal <- .2 * sd(ps)
+  j <- vapply(ps[tt], function(p) { k <- which.min(abs(ps[ct] - p)); if (abs(ps[ct][k] - p) <= cal) ct[k] else NA_integer_ }, 1L)
+  w_nn <- numeric(n); w_nn[tt[!is.na(j)]] <- 1
+  tb <- table(j[!is.na(j)]); w_nn[as.integer(names(tb))] <- as.numeric(tb)
+  wm <- function(idx, w) weighted.mean(y[idx], w[idx])
+  list(att = c(Raw = mean(y[t == 1]) - mean(y[t == 0]), `Entropy balancing` = wm(tt, w_eb) - wm(ct, w_eb),
+               `Nearest neighbour` = wm(tt, w_nn) - wm(ct, w_nn)),
+       X = X, t = t, w = list(Unadjusted = ifelse(t == 1, 1, 1), `Entropy balancing` = w_eb, `Nearest neighbour` = w_nn))
+}
+smd <- function(f) sapply(f$w, function(w) {              # standardized mean differences
+  X <- f$X; t <- f$t; sdp <- sqrt((apply(X[t == 1, ], 2, var) + apply(X[t == 0, ], 2, var)) / 2)
+  mc <- sapply(seq_len(ncol(X)), function(k) weighted.mean(X[t == 0, k], w[t == 0] + (sum(w[t == 0]) == 0)))
+  (colMeans(X[t == 1, ]) - mc) / sdp })
+
+res <- lapply(c("ICW", "RESTATE"), function(tr) {
+  f <- fit(rg, tr)
+  bs <- t(replicate(B, tryCatch({ i <- c(sample(which(rg[[tr]] == 1), replace = TRUE), sample(which(rg[[tr]] == 0), replace = TRUE))
+                                  fit(rg[i, ], tr)$att }, error = function(e) rep(NA_real_, 3))))
+  list(love = as_tibble(smd(f)) %>% mutate(var = lab[ctrl_full], term = tr),
+       att = tibble(term = tr, method = names(f$att), est = unname(f$att),
+                    lo = apply(bs, 2, quantile, .025, na.rm = TRUE), hi = apply(bs, 2, quantile, .975, na.rm = TRUE)))
+})
+love <- bind_rows(lapply(res, `[[`, "love")) %>%
+  pivot_longer(c(Unadjusted, `Entropy balancing`, `Nearest neighbour`), names_to = "method", values_to = "smd")
+att <- bind_rows(lapply(res, `[[`, "att"))
+mc <- c(Unadjusted = "grey45", `Entropy balancing` = unname(pal["RESTATE"]), `Nearest neighbour` = unname(pal["ICW"]))
+
+```
+
+```{r fig-matching-balance, fig.width=6.8, fig.height=5.4}
+# Love plot: covariate balance before and after weighting
+p_C6 <- ggplot(love, aes(smd, reorder(var, abs(smd)), colour = method, shape = method)) +
+  annotate("rect", xmin = -.1, xmax = .1, ymin = -Inf, ymax = Inf, fill = "grey85", alpha = .5) +
+  geom_vline(xintercept = 0, colour = "grey40") + geom_point(size = 2.8, alpha = .9) +
+  facet_wrap(~ term) + scale_colour_manual(values = mc, name = NULL) + scale_shape_manual(values = c(16, 17, 15), name = NULL) +
+  labs(
+    title = "Covariate balance before and after matching",
+    x = "Standardized mean difference",
+    y = NULL
+  ) +
+  theme_paper() + theme(legend.position = "top", strip.text = element_text(face = "bold"))
+p_C6; save_fig(p_C6, "C6_love_plot", w = 6.8, h = 5.4)
+```
+
+```{r fig-matched-difference, fig.width=6.8, fig.height=5}
+# Weighted accrual difference with bootstrap 95% CI
+p_C7 <- ggplot(att, aes(est, factor(method, rev(c("Raw", "Entropy balancing", "Nearest neighbour"))), colour = method)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey40") +
+  geom_pointrange(aes(xmin = lo, xmax = hi), size = .8, linewidth = 1) +
+  geom_text(aes(label = sprintf("%.3f", est)), vjust = -1.2, size = 3.8, show.legend = FALSE) +
+  facet_wrap(~ term) + scale_colour_manual(values = c(Raw = "grey45", mc[-1]), guide = "none") +
+  scale_y_discrete(expand = expansion(add = c(0.3, 0.8))) +
+  labs(
+    title = "Matched accrual differences remain close to zero",
+    x = "Difference in |DA| (scaled by lagged assets)",
+    y = NULL
+  ) +
+  theme_paper() + theme(strip.text = element_text(face = "bold"))
+p_C7; save_fig(p_C7, "C7_matched_difference", w = 6.8, h = 5)
+```
+
+In the balance plot, the grey band is |SMD| < 0.1. Unadjusted ICW firm-years differ most on ROA, leverage, and audit fees. Entropy balancing brings every covariate into |SMD| < 0.1; nearest-neighbour matching improves on the raw gaps but does not fully balance them. ICW differences are −0.020 (raw), −0.023 (entropy balancing), and 0.007 (nearest neighbour), and all three intervals include zero. Restatement differences are 0.026, 0.029, and 0.032. The raw and entropy-balancing intervals do not include zero, so those two estimates are distinguishable from zero at the 5% level, but the gaps are still small and the nearest-neighbour interval includes zero. This is a balance adjustment, not a causal estimate. The raw restatement gap is already in Table 4, and the main firm-and-year regression in Table 5 puts the restatement coefficient at 0.0051 (0.0063), which includes zero. Then, the next step is to check whether the average null hides industry-level differences.
+
+
+```{r fig-industry-volcano, fig.width=6.8, fig.height=6.2}
+if (!"ff12" %in% names(rg)) rg$ff12 <- ff12(rg$sic_use)   # ff12() is defined in your Phase A heatmap chunk
+
+# One regression per Fama-French industry: |DA| on the flag, basic controls, year FE
+vol <- bind_rows(lapply(c("ICW", "RESTATE"), function(tr) bind_rows(lapply(split(rg, rg$ff12), function(d) {
+  if (sum(d[[tr]]) < 3 || nrow(d) < 40) return(NULL)        # too few treated firm-years to estimate
+  ct <- coeftable(feols(as.formula(paste("abs_da_mj ~", tr, "+", paste(ctrl_basic, collapse = "+"), "| fyear")), d, vcov = "hetero"))[tr, ]
+  tibble(ff12 = d$ff12[1], term = tr, est = unname(ct[1]), p = unname(ct[4]), n_tr = sum(d[[tr]]))
+})))) %>% mutate(y = -log10(p)) %>% group_by(term) %>% mutate(top = rank(-y) <= 4 | p < .05) %>% ungroup()
+
+p_C8 <- ggplot(vol, aes(est, y, colour = term, size = n_tr)) +
+  geom_hline(yintercept = -log10(.05), linetype = "dashed", colour = "grey40") + geom_vline(xintercept = 0, colour = "grey60") +
+  geom_point(alpha = .8) +
+  geom_text_repel(
+    data = filter(vol, top) %>%
+      mutate(lab = dplyr::recode(
+        ff12,
+        `Consumer nondurables` = "Cons. nondur.",
+        `Consumer durables` = "Cons. dur.",
+        `Business equipment` = "Bus. equip.",
+        `Wholesale/retail/services` = "Wholes./retail",
+        .default = ff12
+      )),
+    aes(label = lab), size = 3.2, show.legend = FALSE,
+    box.padding = 0.8, point.padding = 1.4, min.segment.length = 0,
+    max.overlaps = Inf, seed = 2024
+  ) +
+  facet_wrap(~ term) +
+  scale_colour_manual(values = c(ICW = unname(pal["ICW"]), RESTATE = unname(pal["RESTATE"])), guide = "none") +
+  scale_size_continuous(range = c(2, 7), name = "Treated\nfirm-years") +
+  scale_x_continuous(
+    limits = function(lims) {
+      lims <- lims[is.finite(lims)]
+      if (!length(lims)) return(lims)
+      m <- max(abs(lims))
+      if (!is.finite(m) || m <= 0) c(-1, 1) else c(-m, m)
+    },
+    breaks = function(lims) {
+      # Equally spaced ticks symmetric about 0, typically -a, 0, a.
+      # All breaks stay inside [lo, hi] so ggplot does not drop them.
+      lims <- lims[is.finite(lims)]
+      if (!length(lims)) return(lims)
+      lo <- min(lims)
+      hi <- max(lims)
+      m <- max(abs(c(lo, hi)))
+      if (!is.finite(m) || m <= 0) return(0)
+      pr <- pretty(c(-m, m), n = 3)
+      inside <- pr[pr >= lo & pr <= hi]
+      in_range_step <- function(vals) {
+        pos <- vals[vals > 0 & vals <= hi & -vals >= lo]
+        if (length(pos)) min(pos) else NA_real_
+      }
+      a <- in_range_step(inside)
+      if (!is.finite(a)) a <- in_range_step(pr)
+      if (!is.finite(a)) {
+        for (n in 4:8) {
+          a <- in_range_step(pretty(c(-m, m), n = n))
+          if (is.finite(a)) break
+        }
+      }
+      if (length(inside) > 3 || length(inside) < 2) {
+        if (is.finite(a)) {
+          inside <- c(-a, 0, a)
+          inside <- inside[inside >= lo & inside <= hi]
+        }
+      }
+      if (length(inside) < 2 && is.finite(m) && m > 0) {
+        k <- floor(log10(m))
+        cand <- c(1, 2, 5) * 10^c(k - 1, k)
+        cand <- cand[cand > 0 & cand <= hi & -cand >= lo]
+        if (length(cand)) {
+          inside <- c(-max(cand), 0, max(cand))
+        } else {
+          inside <- c(-m, 0, m)
+        }
+        inside <- inside[inside >= lo & inside <= hi]
+      }
+      unique(sort(inside))
+    },
+    labels = scales::label_number(drop0trailing = TRUE),
+    expand = expansion(mult = 0.40)
+  ) +
+  scale_y_continuous(expand = expansion(mult = c(0.22, 0.28))) +
+  labs(
+    title = "Industry-level accrual differences, where estimable",
+    x = "Coefficient on flag (|DA| scaled by lagged assets)",
+    y = expression(-log[10](p))
+  ) +
+  theme_paper() + theme(strip.text = element_text(face = "bold"), panel.spacing = unit(14, "pt"), plot.margin = margin(6, 16, 8, 6))
+p_C8; save_fig(p_C8, "C8_volcano_industry", w = 6.8, h = 6.2)
+```
+
+
+The dashed line is p = 0.05, and points to the right of zero would mean larger absolute accruals. Each panel includes Fama-French 12 industries with at least 3 treated firm-years. The estimates that clear p = 0.05 are negative: ICW in Other and Healthcare, and restatement in Manufacturing. Several industries have few treated firm-years, so this is a pattern to inspect, not a set of stand-alone tests. Overall, these tests do not show that ICW or restating firm-years engage in more earnings management.
+
+
+
+
+# Results: analyst forecasts
+
+As a measure of the difficulties in predicting the performance of those companies, three metrics are used. First, the absolute forecast error refers to the absolute value of the difference between the actual and forecast earnings over the lagged split-adjusted stock price. Second, the forecast dispersion refers to the I/B/E/S standard deviation of forecasts over the split-adjusted lagged stock price only when there are multiple analysts contributing to the consensus forecast. Third, the analyst coverage is calculated by taking the logarithm of “one plus the number of forecasts.” In order to test the robustness of the model, all these calculations will be conducted again using the consensus forecasts made approximately 90 days prior to the fiscal year end date.
+
+```{r build-forecast-sample}
+set.seed(2024)
+stopifnot(exists("ff12"), exists("winsor"), exists("pal"))
+
+sm <- readRDS("data/sample_with_em.rds") %>% filter(accrual_sample, !is.na(ticker)) %>%
+  mutate(ff12 = ff12(sic_use))
+tk <- unique(sm$ticker)
+
+# Pull once, then reuse the cached file (the query only runs if the file is missing)
+# Summary history carries the consensus AND the actual on the same split basis
+ibs <- cached("data/ibes_sum_actual.rds",
+  wrds %>% tbl(in_schema("ibes", "statsum_epsus")) %>%
+    filter(fpi == "1", measure == "EPS", curcode == "USD", ticker %in% !!tk,
+           fpedats >= as.Date("2004-01-01"), fpedats <= as.Date("2023-12-31")) %>%
+    select(any_of(c("ticker","statpers","fpedats","numest","medest","meanest","stdev","actual"))) %>%
+    collect())
+# Separate actuals file, used only to cross-check the actual in the summary file
+act_tbl <- cached("data/ibes_actuals.rds",
+  wrds %>% tbl(in_schema("ibes", "act_epsus")) %>%
+    filter(measure == "EPS", pdicity == "ANN", ticker %in% !!tk, pends >= as.Date("2004-01-01")) %>%
+    select(ticker, pends, anndats, value) %>%
+    collect()) %>%
+  group_by(ticker, pends) %>% slice_max(anndats, n = 1, with_ties = FALSE) %>% ungroup() %>%
+  transmute(ticker, fpedats = as.Date(pends), act2 = value)
+stopifnot("actual" %in% names(ibs))
+
+# ---- Match to firm-years: I/B/E/S fiscal period end within 15 days of Compustat datadate ----
+win <- sm %>% transmute(gvkey, fyear, permno, ticker, datadate, lo = datadate - 15, hi = datadate + 15)
+k <- ibs %>% distinct(ticker, fpedats) %>% mutate(fpedats = as.Date(fpedats)) %>%
+  inner_join(win, join_by(ticker, between(fpedats, lo, hi))) %>%
+  group_by(gvkey, fyear) %>% slice_min(abs(as.numeric(datadate - fpedats)), n = 1, with_ties = FALSE) %>%
+  ungroup() %>% select(gvkey, fyear, permno, ticker, datadate, fpedats)
+
+# ---- Consensus: last one before fiscal year-end, and a fixed ~90-day-horizon version (90 +/- 15 days) ----
+ibs <- ibs %>% mutate(statpers = as.Date(statpers), fpedats = as.Date(fpedats),
+                      gap = as.numeric(fpedats - statpers)) %>%
+  filter(numest > 0, !is.na(meanest), gap > 0)
+last_c <- ibs %>% group_by(ticker, fpedats) %>% slice_min(gap, n = 1, with_ties = FALSE) %>% ungroup() %>%
+  transmute(ticker, fpedats, est = meanest, sd = stdev, n = numest, act_s = actual)
+h90 <- ibs %>% filter(abs(gap - 90) <= 15) %>% group_by(ticker, fpedats) %>%
+  slice_min(abs(gap - 90), n = 1, with_ties = FALSE) %>% ungroup() %>%
+  transmute(ticker, fpedats, est90 = meanest, sd90 = stdev, n90 = numest)
+
+# ---- CRSP price on the same split basis as I/B/E/S (prc / cfacpr), 12 months before FYE ----
+mm <- readRDS("data/crsp_msf.rds") %>% filter(permno %in% k$permno, !is.na(prc), !is.na(cfacpr), cfacpr > 0) %>%
+  transmute(permno, mdate = as.Date(date), pxa = abs(prc) / cfacpr, cf = cfacpr)
+cf_end <- mm %>% group_by(permno) %>% slice_max(mdate, n = 1, with_ties = FALSE) %>% ungroup() %>% select(permno, cf_end = cf)
+px_at <- function(m, nm) {
+  w <- k %>% transmute(gvkey, fyear, permno, hi = datadate %m-% months(m), lo = hi - 35)
+  mm %>% inner_join(w, join_by(permno, between(mdate, lo, hi)), relationship = "many-to-many") %>%
+    group_by(gvkey, fyear) %>% slice_max(mdate, n = 1, with_ties = FALSE) %>% ungroup() %>%
+    select(gvkey, fyear, pxa, cf) %>% rename_with(~ paste0(.x, "_", nm), c(pxa, cf))
+}
+
+fc <- k %>% left_join(act_tbl, by = c("ticker", "fpedats")) %>%
+  left_join(last_c, by = c("ticker", "fpedats")) %>% left_join(h90, by = c("ticker", "fpedats")) %>%
+  left_join(px_at(12, "l"), by = c("gvkey", "fyear")) %>% left_join(px_at(0, "0"), by = c("gvkey", "fyear")) %>%
+  left_join(cf_end, by = "permno") %>%
+  mutate(actual = coalesce(act_s, act2), split_later = cf_0 / cf_end,
+         # Split mismatch: the two actuals disagree by > 1.5 cents, or per-share values are
+         # implausibly large relative to price (estimate and actual on different split bases)
+         mismatch = coalesce(abs(act_s - act2) > .015, FALSE) |
+                    coalesce(pmax(abs(est), abs(actual)) / pxa_l > 1, FALSE),
+         # Rounding: adjusted EPS is rounded to cents, so after a later split tiny EPS or
+         # identical estimates (sd = 0) are artefacts of rounding, not of forecasting
+         rounding = coalesce(split_later > 1.01 &
+                             (pmin(abs(actual), abs(est)) < .10 | (sd == 0 & n > 1)), FALSE))
+
+s1 <- fc %>% filter(!is.na(est), !is.na(actual), coalesce(pxa_l >= 1, FALSE))
+s2 <- s1 %>% filter(!mismatch); s3 <- s2 %>% filter(!rounding)
+tibble(step = c("Accrual-sample firm-years with a ticker", "I/B/E/S fiscal year matched",
+                "Consensus, actual and lagged price (>= $1) available", "After dropping split mismatches",
+                "After dropping rounding problems"),
+       n = c(nrow(sm), nrow(k), nrow(s1), nrow(s2), nrow(s3))) %>%
+  pdf_kable(format.args = list(big.mark = ","), label = "forecast-sample-construction", caption = "Forecast sample construction")
+
+fc <- s3 %>% mutate(
+  fe = abs(actual - est) / pxa_l,                       # absolute forecast error / lagged price
+  bias = (est - actual) / pxa_l,                        # > 0 = optimistic
+  disp = if_else(n >= 2, sd / pxa_l, NA_real_), lncov = log1p(n),
+  fe90 = abs(actual - est90) / pxa_l, disp90 = if_else(n90 >= 2, sd90 / pxa_l, NA_real_), lncov90 = log1p(n90)) %>%
+  group_by(fyear) %>% mutate(across(c(fe, bias, disp, fe90, disp90), winsor)) %>% ungroup()
+
+sm_fc <- sm %>% left_join(fc %>% select(gvkey, fyear, numest = n, est, actual, pxa_l, fe, bias, disp, lncov, fe90, disp90, lncov90),
+                          by = c("gvkey", "fyear"))
+stopifnot(!anyDuplicated(sm_fc[c("gvkey", "fyear")]))
+saveRDS(sm_fc, "data/sample_with_fc.rds")
+
+# ---- Do ICW / restating firms get harder to forecast? ----
+fs <- sm_fc %>% filter(!is.na(fe))
+outs <- c(fe = "|Forecast error|", fe90 = "|Forecast error| (90-day)", disp = "Dispersion", lncov = "log(1 + coverage)")
+expand.grid(flag = c("ICW", "RESTATE"), out = names(outs), stringsAsFactors = FALSE) %>%
+  rowwise() %>% mutate(
+    N_treated = sum(fs[[flag]] == 1 & !is.na(fs[[out]])),
+    mean_0 = mean(fs[[out]][fs[[flag]] == 0], na.rm = TRUE), mean_1 = mean(fs[[out]][fs[[flag]] == 1], na.rm = TRUE),
+    p_wilcoxon = wilcox.test(fs[[out]][fs[[flag]] == 1], fs[[out]][fs[[flag]] == 0])$p.value,
+    outcome = outs[[out]]) %>% ungroup() %>%
+  transmute(flag, outcome, N_treated, mean_0, mean_1, diff = mean_1 - mean_0, p_wilcoxon) %>%
+  pdf_kable(digits = 4,
+        scale = TRUE,
+        label = "forecast-outcomes",
+        col.names = c("Flag", "Outcome", "N treated", "Mean (other firm-years)", "Mean (treated)", "Difference", "Wilcoxon p"),
+        caption = "Forecast outcomes by ICW and restatement status (errors and dispersion as a fraction of lagged price). Absolute forecast error and dispersion do not differ; analyst coverage is slightly lower for both groups.")
+```
+
+In the raw comparisons, absolute forecast error is not higher for ICW firm-years (0.0015 vs 0.0019, p=0.7617) or for restating firm-years (both means 0.0019, p=0.9932). Dispersion also does not differ. Analyst coverage is slightly lower for both groups (p=0.0130 and 0.0057). The 90-day forecast errors follow the same pattern and are not distinguishable from the comparison group. The next step is to look at where forecast errors are large, and whether that lines up with ICW incidence.
+
+```{r fig-forecast-error-heatmap, fig.width=7.4, fig.height=8.5}
+p1 <- "Mean absolute forecast error, by year"; p2 <- "ICW incidence"
+lv <- c(p1, p2); cICW <- unname(pal["ICW"])
+
+fh <- sm_fc %>% filter(!is.na(fe), !is.na(ff12))
+ord <- fh %>% group_by(ff12) %>% summarise(m = mean(fe)) %>% arrange(desc(m)) %>% pull(ff12)   # hardest to forecast on top
+mu <- 100 * mean(fh$fe)                                                                         # pooled mean, in % of price
+
+hz <- fh %>% group_by(ff12, fyear) %>% summarise(m = 100 * mean(fe), n = n(), .groups = "drop") %>%
+  filter(n >= 3) %>% mutate(dev = m - mu)                      # cells with < 3 firm-years left blank
+w <- unname(quantile(abs(hz$dev), .95)) / 3                    # band height; larger deviations saturate
+
+# Horizon chart: deviation folded into 3 overlapping bands; darker = further from the pooled mean
+bands <- crossing(hz, band = 1:3) %>% arrange(band) %>%
+  mutate(h = pmin(pmax(abs(dev) - (band - 1) * w, 0), w), key = paste0(if_else(dev >= 0, "pos", "neg"), band),
+         ff12 = factor(ff12, ord), panel = factor(p1, lv))
+bg <- tibble(ff12 = factor(ord, ord), panel = factor(p1, lv))
+
+side <- fh %>% group_by(ff12) %>% summarise(rate = mean(ICW), k = sum(ICW), .groups = "drop") %>%
+  mutate(xe = if (max(rate) > 0) rate / max(rate) * 3.6 else 0, lab = sprintf("%.1f%% (%d)", 100 * rate, k),
+         ff12 = factor(ff12, ord), panel = factor(p2, lv))
+lim <- tibble(panel = factor(c(p1, p1, p2, p2), lv), x = c(2003.5, 2023.5, 0, 7.5), y = 0)
+
+fills <- c(pos1 = "#FDD0A2", pos2 = "#F16913", pos3 = "#8C2D04", neg1 = "#C6DBEF", neg2 = "#4292C6", neg3 = "#08306B")
+brk <- c("neg3", "neg2", "neg1", "pos1", "pos2", "pos3")
+lbl <- c(sprintf("< -%.2f", 2 * w), sprintf("-%.2f to -%.2f", 2 * w, w), sprintf("-%.2f to 0", w),
+         sprintf("0 to +%.2f", w), sprintf("+%.2f to +%.2f", w, 2 * w), sprintf("> +%.2f", 2 * w))
+
+p_D1 <- ggplot() +
+  geom_blank(data = lim, aes(x, y)) +
+  geom_rect(data = bg, aes(xmin = 2003.5, xmax = 2023.5, ymin = 0, ymax = w), fill = "grey95") +
+  geom_col(data = bands, aes(fyear, h, fill = key), width = 1, position = "identity") +
+  geom_rect(data = side, aes(xmin = 0, xmax = xe, ymin = .2 * w, ymax = .8 * w), fill = cICW) +
+  geom_text(data = side, aes(x = xe + .15, y = .5 * w, label = lab), hjust = 0, size = 3.6, fontface = "bold") +
+  facet_grid(ff12 ~ panel, scales = "free_x", space = "free_x", switch = "y") +
+  scale_fill_manual(values = fills, breaks = brk, labels = lbl, name = "vs. pooled mean (pp of price)") +
+  scale_x_continuous(breaks = seq(2004, 2023, 3), expand = c(0, 0)) +
+  coord_cartesian(ylim = c(0, w), expand = FALSE) +
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, keywidth = unit(0.9, "cm"))) +
+  labs(
+    title = "Mean absolute forecast error by industry and year, with ICW incidence beside it",
+    x = "Fiscal year", y = NULL
+  ) +
+  theme_paper() +
+  theme(axis.text.y = element_blank(), axis.ticks.y = element_blank(), panel.grid = element_blank(),
+        strip.placement = "outside", strip.background = element_blank(),
+        strip.text.y.left = element_text(angle = 0, hjust = 1, face = "bold"),
+        strip.text.x = element_text(face = "bold"), strip.clip = "off",
+        panel.spacing.y = unit(4, "pt"),
+        panel.spacing.x = unit(10, "pt"), legend.position = "bottom",
+        legend.text = element_text(size = 9), legend.title = element_text(size = 10))
+p_D1; save_fig(p_D1, "D1_horizon_forecast_error", w = 7.4, h = 8.5)
+```
+
+Orange marks a mean |forecast error| above the 0.19% pooled mean and blue marks a mean below it; grey cells have fewer than 3 firm-years. Mean absolute forecast error is 0.19% of lagged price (N = 4,167). ICW incidence does not line up with that ranking: Energy has high errors and no ICW firm-years, while consumer nondurables has the highest ICW rate (2.8%) and mid-to-low errors. The next step is to look at how errors change as year-end approaches.
+
+\FloatBarrier
+
+```{r table-forecast-horizons}
+stopifnot(exists("winsor"), exists("pal"))
+cICW <- unname(pal["ICW"]); cRS <- unname(pal["RESTATE"])
+
+# Monthly-horizon panel: consensus h = 1..12 months before FYE, same firm-years as the forecast sample
+fy <- readRDS("data/sample_with_fc.rds") %>% filter(!is.na(fe), !is.na(pxa_l)) %>%
+  transmute(gvkey, fyear, ticker, ICW, RESTATE, pxa_l, lo = datadate - 15, hi = datadate + 15)
+hz <- readRDS("data/ibes_sum_actual.rds") %>%
+  mutate(statpers = as.Date(statpers), fpedats = as.Date(fpedats)) %>%
+  filter(numest > 0, !is.na(meanest), !is.na(actual)) %>%
+  inner_join(fy, join_by(ticker, between(fpedats, lo, hi)), relationship = "many-to-many") %>%
+  mutate(gap = as.numeric(fpedats - statpers), h = round(gap / 30.44)) %>%
+  filter(h %in% 1:12) %>%
+  group_by(gvkey, fyear, h) %>% slice_min(abs(gap - h * 30.44), n = 1, with_ties = FALSE) %>% ungroup() %>%
+  filter(pmax(abs(meanest), abs(actual)) / pxa_l <= 1) %>%            # same split-mismatch screen as before
+  mutate(fe = 100 * abs(actual - meanest) / pxa_l,                      # % of lagged price
+         ICW_f = factor(ICW, 0:1, c("No ICW", "ICW"))) %>%
+  group_by(h) %>% mutate(fe = winsor(fe)) %>% ungroup()
+
+hz %>% count(h, ICW_f) %>% pivot_wider(names_from = ICW_f, values_from = n) %>% arrange(desc(h)) %>%
+  pdf_kable(col.names = c("Months before year-end", "No ICW", "ICW"),
+               caption = "Firm-years per horizon (months before fiscal year-end)")
+```
+
+```{r fig-forecast-horizon-ridgeline, fig.width=7.2, fig.height=6.2, fig.pos="H"}
+# Ridgeline: one density per horizon x ICW status; line joins the medians
+xm <- unname(quantile(hz$fe, .97))
+dens <- hz %>% group_by(h, ICW_f) %>% filter(n() >= 5) %>%
+  group_modify(~ { d <- density(.x$fe, from = 0, to = xm, n = 256)
+                   tibble(x = d$x, y = d$y / max(d$y), med = median(.x$fe)) }) %>% ungroup() %>%
+  mutate(top = h + y * 0.55)
+mk <- dens %>% distinct(h, ICW_f, med) %>% arrange(ICW_f, h)
+cc <- c(`No ICW` = "grey55", ICW = cICW)
+
+p_D2 <- ggplot() +
+  geom_ribbon(data = dens, aes(x, ymin = h, ymax = top, fill = ICW_f, group = interaction(h, ICW_f)),
+              alpha = .45, colour = "white", linewidth = .25) +
+  geom_path(data = mk, aes(med, h + .08, colour = ICW_f, group = ICW_f), linewidth = .9) +
+  geom_point(data = mk, aes(med, h + .08, colour = ICW_f), shape = 18, size = 3) +
+  scale_fill_manual(values = cc, name = NULL) + scale_colour_manual(values = cc, name = NULL) +
+  scale_y_continuous(breaks = 1:12, labels = paste0(1:12, " mo"), expand = expansion(add = c(.15, .6))) +
+  coord_cartesian(xlim = c(0, xm)) +
+  labs(
+    title = "Forecast errors shrink as year-end approaches, for ICW and other firm-years",
+    x = "|Actual - mean consensus| (% of lagged price)",
+    y = "Forecast horizon"
+  ) +
+  theme_paper() + theme(legend.position = "top", panel.grid.major.y = element_blank())
+p_D2; save_fig(p_D2, "D2_ridgeline_horizon", w = 6.8, h = 6.2)
+
+```
+
+The diamond represents median, whereas the connection line represents the change of median. For each curve, its vertical axis scale depends on its maximum value. There is no existence of ICW curve at the 12 months period since it will only present if it has at least five firm-years. For both groups, the error reduces as they approach the end of the year-end period. Moreover, the medians of ICW do not appear systematically on the right-hand side compared to the no-ICW medians. The next question is whether firm-years with larger |DA| also have larger forecast errors.
+
+```{r fig-da-vs-forecast-error, fig.width=6.8, fig.height=5.6}
+set.seed(2024)
+sc <- readRDS("data/sample_with_fc.rds") %>% filter(!is.na(fe), !is.na(abs_da_mj), !is.na(numest)) %>%
+  mutate(fe = 100 * fe, ICW_f = factor(ICW, 0:1, c("No ICW", "ICW")))
+xl <- c(0, unname(quantile(sc$abs_da_mj, .99))); yl <- c(0, unname(quantile(sc$fe, .99)))
+cc <- c(`No ICW` = "grey35", ICW = cICW)
+
+rho <- sc %>% group_by(ICW_f) %>%
+  summarise(r = cor(abs_da_mj, fe, method = "spearman"),
+            p = cor.test(abs_da_mj, fe, method = "spearman", exact = FALSE)$p.value, n = n(), .groups = "drop") %>%
+  mutate(lab = sprintf("rho = %.2f\n(p %s, N = %s)", r, ifelse(p < .001, "< 0.001", sprintf("= %.3f", p)), comma(n)))
+
+# (a) Density map with loess curve, one panel per ICW status
+p_D4a <- ggplot(sc, aes(abs_da_mj, fe)) +
+  geom_bin2d(aes(fill = after_stat(ndensity)), bins = 25) +
+  geom_smooth(aes(colour = ICW_f), method = "loess", formula = y ~ x, span = .9, linewidth = 1.2, fill = "grey30", alpha = .2) +
+  geom_text(data = rho, aes(label = lab), x = -Inf, y = Inf, hjust = -0.08, vjust = 1.15, inherit.aes = FALSE, size = 3.2, fontface = "bold") +
+  facet_wrap(~ ICW_f) +
+  scale_fill_gradient(low = "grey95", high = cRS, name = "Relative\ndensity") +
+  scale_colour_manual(values = cc, guide = "none") +
+  coord_cartesian(xlim = xl, ylim = c(-0.4, yl[2])) +
+  labs(
+    title = "Larger absolute accruals do not come with reliably larger forecast errors",
+    x = "|Modified-Jones DA| (scaled by lagged assets)",
+    y = "|Forecast error|\n(% of lagged price)"
+  ) +
+  theme_paper() + theme(strip.text = element_text(face = "bold"),
+                        panel.spacing.x = unit(12, "pt"))
+p_D4a; save_fig(p_D4a, "D4a_scatter_density", w = 6.8, h = 5.6)
+
+```
+
+
+\FloatBarrier
+
+Larger absolute accruals do not come with reliably larger forecast errors. The no-ICW Spearman correlation is −0.05 (p = 0.004, N = 3,932), detectable only because the sample is large; the ICW correlation is 0.14 (p = 0.278, N = 58), too small for a firm slope.
+
+These outcomes are then regressed on the same internal-control-weakness and restatement indicators, with year and industry or firm fixed effects, the same firm-level controls, and standard errors clustered by firm and year.
+
+```{r table-forecast-regressions}
+stopifnot(exists("rg"), exists("ctrl_full"), exists("pal"), exists("theme_paper"))
+
+fo <- readRDS("data/sample_with_fc.rds") %>% select(gvkey, fyear, fe, disp, lncov, numest)
+fd <- rg %>% inner_join(fo, by = c("gvkey", "fyear")) %>%
+  mutate(fe = 100 * fe, disp = 100 * disp)                       # % of lagged price
+
+outs  <- c(fe = "|Forecast error|\n(% of price)", disp = "Dispersion\n(% of price)", lncov = "log(1 + analysts)")
+specs <- c(`Industry + year FE` = "fyear + sic2", `Firm + year FE` = "fyear + gvkey")
+ctl   <- paste(ctrl_full, collapse = " + ")
+
+ms <- list(); cf <- list()
+for (s in names(specs)) for (y in names(outs)) {
+  m  <- feols(as.formula(sprintf("%s ~ ICW + RESTATE + %s | %s", y, ctl, specs[[s]])), fd, cluster = ~ gvkey + fyear)
+  ct <- coeftable(m); ct <- ct[rownames(ct) %in% c("ICW", "RESTATE"), , drop = FALSE]
+  ms[[paste(s, y)]] <- m
+  cf[[paste(s, y)]] <- tibble(spec = s, outcome = y, term = rownames(ct), est = ct[, 1], se = ct[, 2], p = ct[, 4], n = nobs(m))
+}
+cf <- bind_rows(cf) %>%
+  mutate(lo = est - 1.96 * se, hi = est + 1.96 * se,
+         star = case_when(p < .01 ~ "***", p < .05 ~ "**", p < .1 ~ "*", TRUE ~ ""))
+nlab <- cf %>% group_by(outcome) %>% summarise(n = max(n), .groups = "drop")
+cf <- cf %>% mutate(panel = factor(outcome, names(outs), sprintf("%s\nN = %s", outs, comma(nlab$n[match(names(outs), nlab$outcome)]))),
+                    term = factor(term, c("RESTATE", "ICW")))
+
+pdf_kable(
+  etable(
+    list(
+      "|FE|" = ms[[paste(names(specs)[1], "fe")]],
+      "Disp." = ms[[paste(names(specs)[1], "disp")]],
+      "log(1+n)" = ms[[paste(names(specs)[1], "lncov")]]
+    ),
+    keep = c("ICW", "RESTATE"),
+    fitstat = ~ n + r2,
+    digits = 4,
+    digits.stats = 3,
+    se.below = TRUE,
+    depvar = FALSE,
+    dict = c(
+      fyear = "Year",
+      sic2 = "Industry",
+      gvkey = "Firm"
+    )
+  ),
+  scale = TRUE,
+  caption = "Forecast-error, dispersion, and coverage regressions with industry and year fixed effects. No ICW or restatement coefficient is distinguishable from zero."
+)
+```
+
+```{r fig-forecast-coefficients, fig.width=6.8, fig.height=5.8}
+# Coefficient plot of the forecast regressions in the previous chunk
+p_D5 <- ggplot(cf, aes(est, term, colour = term, shape = spec, group = spec)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey40") +
+  geom_pointrange(aes(xmin = lo, xmax = hi), position = position_dodge(.6), size = .55, linewidth = .9) +
+  geom_text(aes(label = star), position = position_dodge(.6), vjust = -1, size = 4, show.legend = FALSE) +
+  facet_wrap(~ panel) +
+  scale_colour_manual(values = c(ICW = unname(pal["ICW"]), RESTATE = unname(pal["RESTATE"])), guide = "none") +
+  scale_shape_manual(values = c(16, 17), name = NULL) +
+  scale_x_continuous(
+    limits = function(lims) {
+      lims <- lims[is.finite(lims)]
+      if (!length(lims)) return(lims)
+      m <- max(abs(lims))
+      if (!is.finite(m) || m <= 0) c(-1, 1) else c(-m, m)
+    },
+    breaks = function(lims) {
+      # Equally spaced ticks symmetric about 0, typically -a, 0, a.
+      # All breaks stay inside [lo, hi] so ggplot does not drop them.
+      lims <- lims[is.finite(lims)]
+      if (!length(lims)) return(lims)
+      lo <- min(lims)
+      hi <- max(lims)
+      m <- max(abs(c(lo, hi)))
+      if (!is.finite(m) || m <= 0) return(0)
+      pr <- pretty(c(-m, m), n = 3)
+      inside <- pr[pr >= lo & pr <= hi]
+      in_range_step <- function(vals) {
+        pos <- vals[vals > 0 & vals <= hi & -vals >= lo]
+        if (length(pos)) min(pos) else NA_real_
+      }
+      a <- in_range_step(inside)
+      if (!is.finite(a)) a <- in_range_step(pr)
+      if (!is.finite(a)) {
+        for (n in 4:8) {
+          a <- in_range_step(pretty(c(-m, m), n = n))
+          if (is.finite(a)) break
+        }
+      }
+      if (length(inside) > 3 || length(inside) < 2) {
+        if (is.finite(a)) {
+          inside <- c(-a, 0, a)
+          inside <- inside[inside >= lo & inside <= hi]
+        }
+      }
+      if (length(inside) < 2 && is.finite(m) && m > 0) {
+        k <- floor(log10(m))
+        cand <- c(1, 2, 5) * 10^c(k - 1, k)
+        cand <- cand[cand > 0 & cand <= hi & -cand >= lo]
+        if (length(cand)) {
+          inside <- c(-max(cand), 0, max(cand))
+        } else {
+          inside <- c(-m, 0, m)
+        }
+        inside <- inside[inside >= lo & inside <= hi]
+      }
+      unique(sort(inside))
+    },
+    labels = scales::label_number(drop0trailing = TRUE),
+    expand = expansion(mult = 0.22)
+  ) +
+  labs(
+    title = "ICW and restating firms are not harder for analysts to forecast in these regressions",
+    x = "Coefficient", y = NULL
+  ) +
+  theme_paper() + theme(legend.position = "top",
+                        strip.text = element_text(face = "bold"),
+                        panel.spacing.x = unit(2.5, "lines"),
+                        axis.text.x = element_text(size = 10))
+p_D5; save_fig(p_D5, "D5_forecast_coefficients", w = 6.8, h = 5.8)
+```
+
+
+Circle denotes fixed effects by firm and year; triangles denote fixed effects by industry and year. From Table 9, it can be seen that the raw coverage gap does not differ significantly from zero when controlling for fixed effects and control variables (ICW −0.0177 (0.0458); restatement 0.0355 (0.0270)). Neither of the two |forecast error| coefficients differs significantly from zero either. Hence, none of the tests presented shows evidence that earnings reported by ICWs or restatements are harder to predict than regular earnings.
+
+
+The main tests compare flagged and unflagged firm-years. The next figure plots mean absolute discretionary accruals and mean absolute forecast error from three years before to three years after a firm’s first ICW or restatement.
+
+```{r fig-event-study, fig.width=6.8, fig.height=5.2}
+# Event study: t = -3 to +3 around first ICW and first Restatement
+ev_icw <- fd %>%
+  filter(!is.na(ICW_FIRST)) %>%
+  mutate(rel_t = fyear - ICW_FIRST, flag = "First ICW") %>%
+  filter(between(rel_t, -3, 3))
+
+ev_res <- fd %>%
+  filter(!is.na(RESTATE_FIRST)) %>%
+  mutate(rel_t = fyear - RESTATE_FIRST, flag = "First Restatement") %>%
+  filter(between(rel_t, -3, 3))
+
+ev_all <- bind_rows(ev_icw, ev_res) %>%
+  select(flag, rel_t, abs_da_mj, fe) %>%
+  pivot_longer(c(abs_da_mj, fe), names_to = "metric", values_to = "val") %>%
+  mutate(metric = recode(metric,
+    abs_da_mj = "|Modified-Jones DA| (scaled by assets)",
+    fe = "|Forecast error| (% of lagged price)"
+  )) %>%
+  group_by(flag, metric, rel_t) %>%
+  summarise(
+    mean = mean(val, na.rm = TRUE),
+    se = sd(val, na.rm = TRUE) / sqrt(sum(!is.na(val))),
+    n = sum(!is.na(val)),
+    .groups = "drop"
+  )
+
+p_D6 <- ggplot(ev_all, aes(rel_t, mean, colour = flag, fill = flag)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey45") +
+  geom_ribbon(aes(ymin = mean - 1.96 * se, ymax = mean + 1.96 * se), alpha = 0.18, colour = NA) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2.3) +
+  facet_wrap(~ metric, scales = "free_y") +
+  scale_x_continuous(breaks = -3:3, labels = c("-3", "-2", "-1", "0\n(Event)", "+1", "+2", "+3")) +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.12))) +
+  scale_colour_manual(values = c("First ICW" = unname(pal["ICW"]), "First Restatement" = unname(pal["RESTATE"])), name = NULL) +
+  scale_fill_manual(values = c("First ICW" = unname(pal["ICW"]), "First Restatement" = unname(pal["RESTATE"])), name = NULL) +
+  labs(
+    title = "No sharp spike in accruals or forecast errors around first audit flags",
+    x = "Years relative to first flag",
+    y = NULL
+  ) +
+  theme_paper() +
+  theme(legend.position = "top", strip.text = element_text(face = "bold"))
+
+p_D6
+save_fig(p_D6, "D6_event_study_dynamics", w = 6.8, h = 5.2)
+```
+
+The bands are 95% confidence intervals, and the dashed line marks the first flagged fiscal year. Mean absolute discretionary accruals and mean absolute forecast errors do not spike in the first flagged fiscal year; the paths stay fairly flat, and the intervals are wide, especially for first-time ICW firm-years.
+
+The restatement tests so far pool severe and non-severe restatements. The next figure splits them and also reports signed forecast bias, each compared with non-restating firm-years after industry and year fixed effects and the same controls.
+
+```{r fig-restatement-severity, fig.width=6.8, fig.height=4.8}
+# Compare Non-severe vs Severe restatements on |DA|, |Forecast error|, and Signed Forecast Bias
+fd_sev <- fd %>%
+  left_join(readRDS("data/sample_with_fc.rds") %>% select(gvkey, fyear, bias), by = c("gvkey", "fyear")) %>%
+  mutate(
+    bias = 100 * bias,
+    sev_cat = case_when(
+      RESTATE == 0 ~ "No restatement",
+      RESTATE_SEVERE == 1 ~ "Severe restatement\n(fraud / adverse)",
+      TRUE ~ "Non-severe\nrestatement"
+    ),
+    sev_cat = factor(sev_cat, levels = c("No restatement", "Non-severe\nrestatement", "Severe restatement\n(fraud / adverse)"))
+  )
+
+sev_mods <- list(
+  "|Modified-Jones DA|" = feols(as.formula(paste("abs_da_mj ~ i(sev_cat, ref = 'No restatement') +", ctl, "| fyear + sic2")), fd_sev, cluster = ~gvkey + fyear),
+  "|Forecast error| (%)" = feols(as.formula(paste("fe ~ i(sev_cat, ref = 'No restatement') +", ctl, "| fyear + sic2")), fd_sev, cluster = ~gvkey + fyear),
+  "Signed bias (%)" = feols(as.formula(paste("bias ~ i(sev_cat, ref = 'No restatement') +", ctl, "| fyear + sic2")), fd_sev, cluster = ~gvkey + fyear)
+)
+
+sev_cf <- bind_rows(lapply(names(sev_mods), function(nm) {
+  ct <- coeftable(sev_mods[[nm]])
+  keep <- grep("^sev_cat::", rownames(ct))
+  tibble(
+    outcome = factor(nm, levels = names(sev_mods)),
+    term = gsub("^sev_cat::", "", rownames(ct)[keep]),
+    est = ct[keep, 1],
+    se = ct[keep, 2]
+  )
+})) %>%
+  mutate(lo = est - 1.96 * se, hi = est + 1.96 * se)
+
+p_D7 <- ggplot(sev_cf, aes(est, term, colour = term)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey40") +
+  geom_pointrange(aes(xmin = lo, xmax = hi), size = 0.65, linewidth = 0.95) +
+  facet_wrap(~ outcome) +
+  scale_x_continuous(
+    limits = function(lims) {
+      lims <- lims[is.finite(lims)]
+      if (!length(lims)) return(lims)
+      m <- max(abs(lims))
+      if (!is.finite(m) || m <= 0) c(-1, 1) else c(-m, m)
+    },
+    breaks = function(lims) {
+      # Equally spaced ticks symmetric about 0, typically -a, 0, a.
+      # All breaks stay inside [lo, hi] so ggplot does not drop them.
+      lims <- lims[is.finite(lims)]
+      if (!length(lims)) return(lims)
+      lo <- min(lims)
+      hi <- max(lims)
+      m <- max(abs(c(lo, hi)))
+      if (!is.finite(m) || m <= 0) return(0)
+      pr <- pretty(c(-m, m), n = 3)
+      inside <- pr[pr >= lo & pr <= hi]
+      in_range_step <- function(vals) {
+        pos <- vals[vals > 0 & vals <= hi & -vals >= lo]
+        if (length(pos)) min(pos) else NA_real_
+      }
+      a <- in_range_step(inside)
+      if (!is.finite(a)) a <- in_range_step(pr)
+      if (!is.finite(a)) {
+        for (n in 4:8) {
+          a <- in_range_step(pretty(c(-m, m), n = n))
+          if (is.finite(a)) break
+        }
+      }
+      if (length(inside) > 3 || length(inside) < 2) {
+        if (is.finite(a)) {
+          inside <- c(-a, 0, a)
+          inside <- inside[inside >= lo & inside <= hi]
+        }
+      }
+      if (length(inside) < 2 && is.finite(m) && m > 0) {
+        k <- floor(log10(m))
+        cand <- c(1, 2, 5) * 10^c(k - 1, k)
+        cand <- cand[cand > 0 & cand <= hi & -cand >= lo]
+        if (length(cand)) {
+          inside <- c(-max(cand), 0, max(cand))
+        } else {
+          inside <- c(-m, 0, m)
+        }
+        inside <- inside[inside >= lo & inside <= hi]
+      }
+      unique(sort(inside))
+    },
+    labels = scales::label_number(drop0trailing = TRUE),
+    expand = expansion(mult = 0.22)
+  ) +
+  scale_colour_manual(values = c("#56B4E9", unname(pal["RESTATE"])), guide = "none") +
+  labs(
+    title = "Splitting restatements by severity still shows no reliable reporting or forecast gap",
+    x = "Coefficient vs. no restatement",
+    y = NULL
+  ) +
+  theme_paper() +
+  theme(strip.text = element_text(face = "bold", size = 10),
+        strip.clip = "off",
+        panel.spacing.x = unit(2.5, "lines"),
+        axis.text.x = element_text(size = 10))
+
+p_D7
+save_fig(p_D7, "D7_restatement_severity_bias", w = 6.8, h = 4.8)
+```
+
+
+Splitting restatements into severe cases (fraud or income-decreasing) and non-severe cases still shows no distinguishable gap in |DA|, absolute forecast error, or signed forecast bias relative to non-restating firm-years. Signed bias greater than zero indicates an optimistic consensus.
+
+
+# Limitations
+
+Given the nature of the study, there are several limitations that needed to consider. Since thr samples are drawn from the S&P 500 firms, the internal control weaknesses and restatements are not randomly assigned. As the samples are collected based on S&P 500 firms, the weak internal control and restatements are not randomly assigned. Consequently, the results can reflect the differences in auditing regulations and firm size. Even though fixed effects and firm level controls are used to eliminate the observable differences, time varying factors can influence the estimates. In addition, the statistical power of internal control weaknesses is limited due to the low incidence rate of this phenomenon among the S&P 500 firms, which consisted of 79 firm years (1.3%) of the full panel and 59 firm years (1.4%) of the accrual sample. With a small number of affected firm years, confidence intervals remain wide, meaning modest differences may go undetected even if they exist. Furthermore, the data analysis focuses on S&P 500 firms from firm year of 2004 to 2023 and excludes financial and utility companies from the studies due to the discretionary accrual model assumptions. Due to the consistent analysis of S&P 500 firms by investment professionals and their strict external control, the application of the research outcome may not be suitable for smaller firm size firms and firms outside the United States. In addition, the empirical measures of earnings management and forecast difficulty contain measurement noise. Discretionary accruals estimated from Jones, Modified-Jones, and Kothari regressions are statistical residuals that can select the regular business swings instead of intentional earnings manipulation. Correspondingly, the Dechow Dichev accrual quality measure omits the sales growth and PPE terms suggested by McNichols (2002), and Beneish M score uses cash flow accruals and net PPE. The forecast metrics depend on consensus timing and split adjustment screens.
+
+
+# Conclusion
+
+However, concerning the sample of firms listed in S&P 500 for fiscal year between 2004 and 2023, the presence of material weaknesses in internal control systems or accounting restatement would not lead to the detection of abnormally large |DA| or difficult-to-predict earnings. From the regression analysis, there are no distinctions between those firms with or without the presence of material weaknesses and accounting restatements. The tests using forecast errors and forecast dispersions provide identical results where none of them differs from zero significantly. While the coverage might be slightly lower in comparison, this difference disappears after controlling the fixed effects and control variables in the regression equation. Even with conducting event windows analysis and classifying the restatements into severities failed to change the conclusions. There were two major limitations to the conclusion: the limited number of observations related to material weaknesses that increased the uncertainly level, and the restrictions in excluding financial sector firms and utility sectors from this study on the base of DA and prediction ability analysis. These two constraints should not extend this conclusions beyond the particular period and sample selection.
+
+
+# Practical Implications and Future Research
+
+The results indicates that within S&P 500 companies an internal control material weakness or a financial restatement does not automatically point to higher accrual manipulation and larger average consensus forecast errors. Analyst and investors should consider the severity of the misstatement and audit manipulation to identify whether the earning manipulation is material enough to alter the judgement of equity position and the intrinsic value of the valuation. 
+Future studies can build on the project work by analyzing smaller and mid sized firms where analyst coverage are lacking and examine earnings management alongside accruals to track how analysts and stock prices respond around restatement and internal control disclosure dates.
+
+\newpage
+
+# References
+
+Beneish, M. D. (1999). The detection of earnings manipulation. *Financial Analysts Journal, 55*(5), 24–36. https://doi.org/10.2469/faj.v55.n5.2296
+
+Dechow, P. M., & Dichev, I. D. (2002). The quality of accruals and earnings: The role of accrual estimation errors. *The Accounting Review, 77*(s-1), 35–59. https://doi.org/10.2308/accr.2002.77.s-1.35
+
+Dechow, P. M., Sloan, R. G., & Sweeney, A. P. (1995). Detecting earnings management. *The Accounting Review, 70*(2), 193–225. https://doi.org/10.2308/tar-9505096112
+
+Hribar, P., & Collins, D. W. (2002). Errors in estimating accruals: Implications for empirical research. *Journal of Accounting Research, 40*(1), 105–134. https://doi.org/10.1111/1475-679X.00041
+
+Jones, J. J. (1991). Earnings management during import relief investigations. *Journal of Accounting Research, 29*(2), 193–228. https://doi.org/10.2307/2491047
+
+Klein, A. (2002). Audit committee, board of director characteristics, and earnings management. *Journal of Accounting and Economics, 33*(3), 375–400. https://doi.org/10.1016/S0165-4101(02)00059-9
+
+Kothari, S. P., Leone, A. J., & Wasley, C. E. (2005). Performance matched discretionary accrual measures. *Journal of Accounting and Economics, 39*(1), 163–197. https://doi.org/10.1016/j.jacceco.2004.11.002
+
+McNichols, M. F. (2002). Discussion of the quality of accruals and earnings: The role of accrual estimation errors. *The Accounting Review, 77*(s-1), 61–69. https://doi.org/10.2308/accr.2002.77.s-1.61
+
+Wu, J. (G.), Zhang, L., & Zhang, X. F. (2010). The *q*-theory approach to understanding the accrual anomaly. *Journal of Accounting Research, 48*(1), 177–223. https://doi.org/10.1111/j.1475-679X.2009.00353.x
